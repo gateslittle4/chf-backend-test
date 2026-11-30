@@ -4,6 +4,8 @@
 const { memePatient, formaterNomPropre, erreurIdentiteDossier } = require('../utils/dossiers');
 const { numeroProvisoire, erreurNumeroDossier, erreurNumeroDepart, donnerNumeroAuPremierEpisode, marquerExamensSeulement } = require('../utils/numeroDossier');
 const { middlewareHeureServeur, appliquerHeureAuPaiement, estRejeu, ENTETE_HEURE } = require('../utils/heureServeur');
+const { lireReglagesDirection, delaiDoublonActes } = require('../utils/reglagesDirection');
+const { controleDoublonActeExpress } = require('../utils/doublonsActes'); // 30/11 : pas deux sonos / accouchements / césariennes / ECG / PAP tests à moins de N minutes pour la même personne (vente comptoir)
 const { verifierTotalFiche, verifierPaiementContreFiche, MODES_VENTE } = require('../utils/verificationPrixFiche');
 
 module.exports = function monterEpisodes(app, { aPermission, calculerSoldeDepot, dateOuNull, enregistrerAuditServeur, episodeVersFlat, episodesVersFlatEnLot, estUnVraiUuid, ficheVersColonnes, flatVersStatut, flatVersTypePatient, lireParLotsDIds, lireToutesLesPages, signatureModification, supabase, synchroListes }) { // @enveloppe
@@ -112,6 +114,23 @@ app.post('/api/episodes', async (req, res) => {
           enregistrerAuditServeur(req, 'fiche_montant_refuse', { episode_id: null, total_global: f.totalGlobal, breakdown: f.breakdown, erreur: verification.erreur, route: '/api/episodes' });
           return res.status(400).json({ error: verification.erreur, code: 'MONTANT_FICHE_REFUSE' });
         }
+      }
+    }
+  }
+  // 30/11 (Esdras : « pas de doublons, pour empêcher l'entrée du même argent 2 fois ») : une vente comptoir (⚡ Achat Express) ne peut pas contenir une sonographie, un accouchement, une césarienne, un ECG ou un PAP test
+  // pour une personne qui vient déjà d'en avoir un (même nom, tous postes confondus) dans le délai réglé par la direction (10 min). Consultations, pharmacie, labo : jamais vérifiés. Lecture seule, AVANT tout insert : rien n'est créé si c'est refusé.
+  // Un REJEU de la file hors ligne n'est jamais refusé (l'argent est déjà encaissé) : il est seulement signalé dans le journal d'audit. Réglage « delaiDoublonActesMinutes » (0 = coupé).
+  if (d.voie_entree === 'vente_comptoir' && d.import_sauvegarde !== true && Array.isArray(d.fiches) && d.fiches.length > 0) {
+    const controleDoublon = await controleDoublonActeExpress({
+      corps: d, supabase, lire: { lireToutesLesPages, lireParLotsDIds },
+      minutes: delaiDoublonActes(await lireReglagesDirection(supabase)), maintenantMs: Date.now(),
+    }).catch((e) => { console.error('Contrôle anti-doublon des actes indisponible (vente laissée passer) :', e.message); return null; });
+    if (controleDoublon) {
+      if (estRejeu(req)) {
+        enregistrerAuditServeur(req, 'doublon_acte_suspect', { ...controleDoublon.details, code: controleDoublon.code, route: '/api/episodes', hors_ligne: true });
+      } else {
+        enregistrerAuditServeur(req, 'doublon_acte_refuse', { ...controleDoublon.details, code: controleDoublon.code, route: '/api/episodes' });
+        return res.status(controleDoublon.statut).json({ error: controleDoublon.message, code: controleDoublon.code, ...controleDoublon.details });
       }
     }
   }
