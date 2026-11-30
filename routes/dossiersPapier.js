@@ -20,7 +20,8 @@ app.get('/api/dossiers-papier/mouvements', async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-// Le suivi : les patients qui ont fait une transaction le JOUR demandé (jour d'Haïti, AAAA-MM-JJ), ou — avec q (2 lettres au moins) — les patients dont le nom ou le numéro de dossier ressemble, quelle que soit la date.
+// Le suivi : les patients qui ont fait une transaction le JOUR demandé (jour d'Haïti, AAAA-MM-JJ), ou — avec q (2 lettres au moins) — les dossiers dont le nom ou le numéro ressemble, quelle que soit la date
+// et MÊME sans transaction (un patient tout juste ajouté par l'archiviste doit pouvoir être coché « entré »).
 // Chaque ligne porte l'état du dossier papier (pas entré / dans l'archive / sorti), la date d'entrée et la date de sortie (à la main ou automatique : médicament acheté à la caisse).
 app.get('/api/dossiers-papier/suivi', async (req, res) => {
   if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
@@ -57,7 +58,7 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
     let mouvements = [];
     try { mouvements = await lireParLotsDIds(idsDossiers, lot => supabase.from('mouvements_dossier_papier').select('*').in('dossier_id', lot).eq('annule', false).order('date').order('id')); }
     catch (e) { if (!tableDossiersPapierAbsente(e)) throw e; } // SQL pas encore appliqué : aucun mouvement connu, tout est « pas entré »
-    res.json({ jour: fenetre ? jour : null, q: recherche ? q : null, lignes: construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre }) });
+    res.json({ jour: fenetre ? jour : null, q: recherche ? q : null, lignes: construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre, inclureSansTransaction: recherche }) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

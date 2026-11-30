@@ -188,6 +188,16 @@ test('Suivi : recherche par nom (ou numéro) sur toutes les dates, sans les doss
   res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { q: 'm' } }, res); assert.strictEqual(res.code, 400);
 });
 
+test('Suivi : la recherche trouve aussi un dossier sans aucune transaction (patient tout juste ajouté) ; la liste du jour non', async () => {
+  const base = BASE();
+  base.dossiers.push({ id: 'd7', nom: 'Anne Nouvelle', numero_dossier: '130', fusionne_dans: null });
+  const routes = monterSuivi({ base });
+  let res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { q: 'nouvelle' } }, res);
+  assert.deepStrictEqual(res.corps.lignes.map(l => [l.nom, l.nb_transactions, l.etat]), [['Anne Nouvelle', 0, 'pas_entre']]);
+  res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
+  assert.ok(!res.corps.lignes.some(l => l.nom === 'Anne Nouvelle'), 'pas dans la liste du jour : aucune transaction');
+});
+
 test('Suivi : refusé sans droit ; l\'archiviste n\'a pas besoin de lire les paiements ; jour illisible = 400', async () => {
   let routes = monterSuivi({ droits: ['caisse_travailler'], base: BASE() });
   let res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res); assert.strictEqual(res.code, 403);
