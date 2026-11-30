@@ -59,7 +59,8 @@ function fenetreJourHaiti(jour) {
 
 // Assemble les lignes de l'écran. dossiers [{ id, nom, numero_dossier }], paiements (non annulés, non supprimés, avec episode_id, date_paiement, fiche_id, mode, numero_paiement),
 // episodes [{ id, dossier_id }], fiches [{ id, breakdown }], mouvements [{ dossier_id, ... }]. fenetre { debut, fin } optionnelle : ne compte alors comme « transactions » que celles de la fenêtre.
-function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre }) {
+// inclureSansTransaction (recherche par nom, 28/11) : un dossier qui n'a encore AUCUNE transaction (patient tout juste ajouté) apparaît aussi, avec nb_transactions = 0, pour que l'archiviste puisse le cocher « entré ».
+function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre, inclureSansTransaction = false }) {
   const dossierDeEpisode = new Map((episodes || []).map(e => [e.id, e.dossier_id]));
   const ficheParId = new Map((fiches || []).map(f => [f.id, f]));
   const parDossier = new Map();
@@ -77,7 +78,7 @@ function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fe
   for (const d of dossiers || []) {
     const n = parDossier.get(d.id) || { paiements: [], achats: [], mouvements: [] };
     const transactions = n.paiements.filter(dansFenetre);
-    if (transactions.length === 0) continue; // seuls les patients qui ont fait une transaction apparaissent
+    if (transactions.length === 0 && !inclureSansTransaction) continue; // dans la liste du jour, seuls les patients qui ont fait une transaction apparaissent
     const derniere = transactions.map(p => temps(p.date_paiement)).filter(Number.isFinite).sort((a, b) => b - a)[0];
     lignes.push({
       dossier_id: d.id, nom: d.nom || '', numero_dossier: d.numero_dossier || null, nb_transactions: transactions.length,
@@ -85,7 +86,8 @@ function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fe
       ...etatDossierPapier(n.mouvements, n.achats),
     });
   }
-  return lignes.sort((a, b) => String(b.derniere_transaction).localeCompare(String(a.derniere_transaction)) || a.nom.localeCompare(b.nom, 'fr'));
+  // Dernière transaction d'abord ; les dossiers sans transaction à la fin, par ordre alphabétique.
+  return lignes.sort((a, b) => String(b.derniere_transaction || '').localeCompare(String(a.derniere_transaction || '')) || a.nom.localeCompare(b.nom, 'fr'));
 }
 
 module.exports = { MODES_SANS_ACHAT, estAchatMedicament, etatDossierPapier, fenetreJourHaiti, construireSuivi };

@@ -84,3 +84,18 @@ test('Lignes de l\'écran : seuls les patients qui ont fait une transaction (dan
   // Sans fenêtre (recherche par nom) : toutes les dates comptent.
   assert.deepStrictEqual(construireSuivi({ dossiers, episodes, paiements, fiches, mouvements }).map(x => x.dossier_id).sort(), ['d1', 'd2', 'd3']);
 });
+
+test('Recherche : un dossier SANS aucune transaction (patient tout juste ajouté) apparaît aussi, à la fin, et peut être « entré » ; la liste du jour ne le montre pas', () => {
+  const dossiers = [{ id: 'd1', nom: 'Marie Joseph', numero_dossier: '120' }, { id: 'd7', nom: 'Anne Nouvelle', numero_dossier: '130' }];
+  const episodes = [{ id: 'e1', dossier_id: 'd1' }];
+  const paiements = [{ id: 'p1', numero_paiement: 1, episode_id: 'e1', fiche_id: null, mode: 'cash', date_paiement: '2026-11-28T15:30:00Z' }];
+  const mouvements = [{ id: 'm9', dossier_id: 'd7', type: 'entree', date: '2026-11-28T16:00:00Z', par: 'archive@chf.com' }];
+  const recherche = construireSuivi({ dossiers, episodes, paiements, fiches: [], mouvements, inclureSansTransaction: true });
+  assert.deepStrictEqual(recherche.map(l => l.dossier_id), ['d1', 'd7'], 'sans transaction : à la fin');
+  const nouvelle = recherche[1];
+  assert.deepStrictEqual([nouvelle.nb_transactions, nouvelle.derniere_transaction, nouvelle.etat], [0, null, 'dans_archive']);
+  assert.strictEqual(nouvelle.entree.par, 'archive@chf.com');
+  // Liste du jour (pas de recherche) : seuls ceux qui ont une transaction dans la fenêtre.
+  assert.deepStrictEqual(construireSuivi({ dossiers, episodes, paiements, fiches: [], mouvements, fenetre: fenetreJourHaiti('2026-11-28') }).map(l => l.dossier_id), ['d1']);
+  assert.deepStrictEqual(construireSuivi({ dossiers, episodes, paiements, fiches: [], mouvements }).map(l => l.dossier_id), ['d1'], 'sans le drapeau : comme avant');
+});
