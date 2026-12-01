@@ -5,7 +5,7 @@ const { memePatient, formaterNomPropre, erreurIdentiteDossier } = require('../ut
 const { numeroProvisoire, erreurNumeroDossier, erreurNumeroDepart, donnerNumeroAuPremierEpisode, marquerExamensSeulement } = require('../utils/numeroDossier');
 const { middlewareHeureServeur, appliquerHeureAuPaiement, estRejeu, ENTETE_HEURE } = require('../utils/heureServeur');
 const { lireReglagesDirection, delaiDoublonActes } = require('../utils/reglagesDirection');
-const { controleDoublonActeExpress } = require('../utils/doublonsActes'); // 30/11 : pas deux sonos / accouchements / césariennes / ECG / PAP tests à moins de N minutes pour la même personne (vente comptoir)
+const { controleDoublonActeExpress, reserverActes, libererReservations, messageDoublonEnCours, categoriesProtegeesDesFiches, nomValidePourActeProtege } = require('../utils/doublonsActes'); // 30/11 : pas deux sonos / accouchements / césariennes / ECG / PAP tests à moins de N minutes pour la même personne (vente comptoir)
 const { verifierTotalFiche, verifierPaiementContreFiche, MODES_VENTE } = require('../utils/verificationPrixFiche');
 
 module.exports = function monterEpisodes(app, { aPermission, calculerSoldeDepot, dateOuNull, enregistrerAuditServeur, episodeVersFlat, episodesVersFlatEnLot, estUnVraiUuid, ficheVersColonnes, flatVersStatut, flatVersTypePatient, lireParLotsDIds, lireToutesLesPages, signatureModification, supabase, synchroListes }) { // @enveloppe
@@ -121,9 +121,21 @@ app.post('/api/episodes', async (req, res) => {
   // pour une personne qui vient déjà d'en avoir un (même nom, tous postes confondus) dans le délai réglé par la direction (10 min). Consultations, pharmacie, labo : jamais vérifiés. Lecture seule, AVANT tout insert : rien n'est créé si c'est refusé.
   // Un REJEU de la file hors ligne n'est jamais refusé (l'argent est déjà encaissé) : il est seulement signalé dans le journal d'audit. Réglage « delaiDoublonActesMinutes » (0 = coupé).
   if (d.voie_entree === 'vente_comptoir' && d.import_sauvegarde !== true && Array.isArray(d.fiches) && d.fiches.length > 0) {
+    // 01/12 : réservation SYNCHRONE du couple (nom, acte) AVANT toute lecture en base — deux ventes simultanées (double clic) ne passent plus ensemble (voir utils/doublonsActes.js). Libérée si la vente n'aboutit pas.
+    const minutesDoublon = delaiDoublonActes(await lireReglagesDirection(supabase));
+    const categoriesReservees = categoriesProtegeesDesFiches(d.fiches.filter(f => f && !f.paiementAnnule));
+    if (minutesDoublon > 0 && categoriesReservees.length > 0 && nomValidePourActeProtege(d.nom_patient) && !estRejeu(req)) {
+      const reservation = reserverActes({ categories: categoriesReservees, nom: d.nom_patient, localId: d.local_id, maintenantMs: Date.now() });
+      if (reservation.conflit) {
+        const details = { categorie: reservation.conflit.categorie, libelle: reservation.conflit.libelle, nom: String(d.nom_patient).trim(), minutes: minutesDoublon, en_cours: true };
+        enregistrerAuditServeur(req, 'doublon_acte_refuse', { ...details, code: 'DOUBLON_ACTE_RECENT', route: '/api/episodes' });
+        return res.status(409).json({ error: messageDoublonEnCours(details.libelle, details.nom), code: 'DOUBLON_ACTE_RECENT', ...details });
+      }
+      res.once('finish', () => { if (res.statusCode >= 400) libererReservations(reservation.cles); });
+    }
     const controleDoublon = await controleDoublonActeExpress({
       corps: d, supabase, lire: { lireToutesLesPages, lireParLotsDIds },
-      minutes: delaiDoublonActes(await lireReglagesDirection(supabase)), maintenantMs: Date.now(),
+      minutes: minutesDoublon, maintenantMs: Date.now(),
     }).catch((e) => { console.error('Contrôle anti-doublon des actes indisponible (vente laissée passer) :', e.message); return null; });
     if (controleDoublon) {
       if (estRejeu(req)) {

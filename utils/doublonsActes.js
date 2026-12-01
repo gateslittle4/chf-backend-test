@@ -49,6 +49,27 @@ function trouverDoublon({ categories, nom, paiements, maintenantMs, minutes }) {
   return resultat;
 }
 
+// 01/12 : DEUX ventes envoyées à quelques millisecondes d'écart (double clic, deux postes) passaient TOUTES LES DEUX : le contrôle ci-dessus lit les PAIEMENTS, or le paiement d'une vente n'est enregistré que ~1 seconde
+// APRÈS la création de son épisode — la 2e vente ne voyait donc encore rien. Solution : une RÉSERVATION en mémoire, posée de façon SYNCHRONE (rien d'asynchrone entre la lecture et l'écriture, donc deux requêtes
+// simultanées ne peuvent pas passer ensemble) pour chaque couple (nom, catégorie) au moment où une vente passe le contrôle. Elle dure peu (le temps que le paiement soit écrit, 15 s) ; elle est libérée si la vente échoue ;
+// une relance de LA MÊME vente (même identifiant local) n'est pas un doublon. Serveur à une seule instance : la mémoire du processus suffit.
+const DUREE_RESERVATION_MS = 15 * 1000;
+const reservations = new Map(); // « nom comparable|catégorie » -> { jusqua, localId }
+const cleReservation = (nom, categorie) => `${nomPourComparer(nom)}|${categorie}`;
+
+// Pose les réservations, ou renvoie le conflit { categorie, libelle } si l'une des catégories est déjà réservée par une AUTRE vente. Synchrone : à appeler AVANT toute lecture en base.
+function reserverActes({ categories, nom, localId, maintenantMs, duree = DUREE_RESERVATION_MS }) {
+  for (const [cle, r] of reservations) if (r.jusqua <= maintenantMs) reservations.delete(cle);
+  const cles = (categories || []).map(c => ({ categorie: c, cle: cleReservation(nom, c) }));
+  const conflit = cles.find(({ cle }) => { const r = reservations.get(cle); return r && r.jusqua > maintenantMs && !(localId && r.localId === localId); });
+  if (conflit) return { conflit: { categorie: conflit.categorie, libelle: LIBELLES[conflit.categorie] || conflit.categorie }, cles: [] };
+  for (const { cle } of cles) if (!reservations.has(cle)) reservations.set(cle, { jusqua: maintenantMs + duree, localId: localId || null }); // une relance de la même vente ne prolonge pas la réservation
+  return { conflit: null, cles: cles.map(c => c.cle) };
+}
+const libererReservations = (cles) => { for (const cle of cles || []) reservations.delete(cle); };
+const viderReservations = () => reservations.clear();
+const messageDoublonEnCours = (libelle, nom) => `⛔ ${nom} a déjà « ${libelle} » en cours d'enregistrement à l'instant (une autre vente vient d'être envoyée pour cette personne). Attends quelques secondes et vérifie le reçu avant de recommencer.`;
+
 const libelles = (cles) => cles.map(k => LIBELLES[k] || k).join(', ');
 const messageNomObligatoire = (cles) => `Écris le nom de la personne (au moins 3 lettres) : ${libelles(cles)} — une même personne ne peut pas l'avoir deux fois de suite, et la vérification se fait par nom. (Pour une consultation, aucun nom n'est exigé.)`;
 const messageDoublon = (d, nom, minutes) => `⛔ ${nom} a déjà « ${d.libelle} » enregistré${d.minutesDepuis === 0 ? " à l'instant" : ` il y a ${d.minutesDepuis} min`}${d.numero != null ? ` (reçu n° ${d.numero})` : ''}. Une même personne ne peut pas avoir deux fois « ${d.libelle} » à moins de ${minutes} minutes d'intervalle.`;
@@ -90,4 +111,4 @@ async function controleDoublonActeExpress({ corps, supabase, lire, minutes, main
   return { statut: 409, code: 'DOUBLON_ACTE_RECENT', message: messageDoublon(doublon, nomAffiche, minutes), details: { ...doublon, nom: nomAffiche, minutes } };
 }
 
-module.exports = { CATEGORIES_SANS_DOUBLON, MODES_SANS_ACTE, nomPourComparer, nomValidePourActeProtege, categoriesProtegeesDesFiches, trouverDoublon, messageNomObligatoire, messageDoublon, controleDoublonActeExpress };
+module.exports = { reserverActes, libererReservations, viderReservations, messageDoublonEnCours, DUREE_RESERVATION_MS, CATEGORIES_SANS_DOUBLON, MODES_SANS_ACTE, nomPourComparer, nomValidePourActeProtege, categoriesProtegeesDesFiches, trouverDoublon, messageNomObligatoire, messageDoublon, controleDoublonActeExpress };
