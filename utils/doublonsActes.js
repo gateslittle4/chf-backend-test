@@ -51,9 +51,9 @@ function trouverDoublon({ categories, nom, paiements, maintenantMs, minutes }) {
 
 // 01/12 : DEUX ventes envoyées à quelques millisecondes d'écart (double clic, deux postes) passaient TOUTES LES DEUX : le contrôle ci-dessus lit les PAIEMENTS, or le paiement d'une vente n'est enregistré que ~1 seconde
 // APRÈS la création de son épisode — la 2e vente ne voyait donc encore rien. Solution : une RÉSERVATION en mémoire, posée de façon SYNCHRONE (rien d'asynchrone entre la lecture et l'écriture, donc deux requêtes
-// simultanées ne peuvent pas passer ensemble) pour chaque couple (nom, catégorie) au moment où une vente passe le contrôle. Elle dure peu (le temps que le paiement soit écrit, 60 s) ; elle est libérée si la vente échoue ;
+// simultanées ne peuvent pas passer ensemble) pour chaque couple (nom, catégorie) au moment où une vente passe le contrôle. Elle dure peu (le temps que le paiement soit écrit, 15 s) ; elle est libérée si la vente échoue ;
 // une relance de LA MÊME vente (même identifiant local) n'est pas un doublon. Serveur à une seule instance : la mémoire du processus suffit.
-const DUREE_RESERVATION_MS = 60 * 1000;
+const DUREE_RESERVATION_MS = 15 * 1000;
 const reservations = new Map(); // « nom comparable|catégorie » -> { jusqua, localId }
 const cleReservation = (nom, categorie) => `${nomPourComparer(nom)}|${categorie}`;
 

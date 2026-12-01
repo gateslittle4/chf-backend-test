@@ -174,7 +174,7 @@ test('Réservation : la 2e vente du même acte pour la même personne, reçue pe
   assert.strictEqual(u.reserverActes({ categories: ['sono'], nom: 'Jean Freana', localId: 'local-A', maintenantMs: t0 + 400 }).conflit, null, 'la relance de LA MÊME vente (même identifiant local) n\'est pas un doublon');
   assert.strictEqual(u.reserverActes({ categories: ['sono'], nom: 'Autre Personne', localId: 'local-C', maintenantMs: t0 + 40 }).conflit, null, 'une autre personne passe');
   assert.strictEqual(u.reserverActes({ categories: ['ecg'], nom: 'Jean Freana', localId: 'local-D', maintenantMs: t0 + 50 }).conflit, null, 'un autre acte pour la même personne passe');
-  assert.strictEqual(u.reserverActes({ categories: ['sono'], nom: 'Jean Freana', localId: 'local-E', maintenantMs: t0 + u.DUREE_RESERVATION_MS + 1 }).conflit, null, 'la réservation expire (60 s) : on ne bloque pas plus longtemps que nécessaire');
+  assert.strictEqual(u.reserverActes({ categories: ['sono'], nom: 'Jean Freana', localId: 'local-E', maintenantMs: t0 + u.DUREE_RESERVATION_MS + 1 }).conflit, null, 'la réservation expire (15 s) : on ne bloque pas plus longtemps que nécessaire');
   u.viderReservations();
 });
 
