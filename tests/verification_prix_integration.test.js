@@ -106,6 +106,7 @@ function baseSimuleeEpisodes({ medicaments = [], actes = [], parametres = {} } =
   return { from, dossiers, episodes, fiches };
 }
 
+const doublons = require('../utils/doublonsActes');
 function monterEpisodes(supabase) {
   const debut = serverSrc.indexOf("app.post('/api/episodes', async");
   const fin = serverSrc.indexOf("app.put('/api/episodes/:id'");
@@ -113,13 +114,14 @@ function monterEpisodes(supabase) {
   let gestionnaire;
   const app = { post: (_c, fn) => { gestionnaire = fn; } };
   const audits = [];
-  new Function('app', 'supabase', 'aPermission', 'formaterNomPropre', 'erreurIdentiteDossier', 'numeroProvisoire', 'erreurNumeroDossier', 'ficheVersColonnes', 'episodeVersFlat', 'flatVersStatut', 'flatVersTypePatient', 'dateOuNull', 'enregistrerAuditServeur', 'verifierTotalFiche', 'estRejeu', 'lireReglagesDirection', 'delaiDoublonActes', 'controleDoublonActeExpress', 'lireToutesLesPages', 'lireParLotsDIds', 'console', serverSrc.slice(debut, fin))(
+  new Function('app', 'supabase', 'aPermission', 'formaterNomPropre', 'erreurIdentiteDossier', 'numeroProvisoire', 'erreurNumeroDossier', 'ficheVersColonnes', 'episodeVersFlat', 'flatVersStatut', 'flatVersTypePatient', 'dateOuNull', 'enregistrerAuditServeur', 'verifierTotalFiche', 'estRejeu', 'lireReglagesDirection', 'delaiDoublonActes', 'controleDoublonActeExpress', 'lireToutesLesPages', 'lireParLotsDIds', 'reserverActes', 'libererReservations', 'messageDoublonEnCours', 'categoriesProtegeesDesFiches', 'nomValidePourActeProtege', 'console', serverSrc.slice(debut, fin))(
     app, supabase, async () => true,
     (n) => n, () => null, () => 'EN-ATTENTE-x', () => null,
     (f) => ({ numero_fiche: f.numeroFiche, cree_par: f.creePar, probleme: !!f.probleme, note_probleme: f.noteProbleme, total_global: f.totalGlobal || 0, breakdown: f.breakdown || {}, mode_paiement: f.modePaiement, raw_state: f.rawState || {} }),
     async (e) => e, (s) => s === 'archived' ? 'ferme' : 'ouvert', (t) => t === 'ONG' ? 'partenaire' : 'prive', (v) => v || null,
     async (_req, action, details) => audits.push({ action, details }), verifierTotalFiche, ESTREJEU,
     async () => ({}), () => 0, async () => null, async () => [], async () => [], // 30/11 : contrôle anti-doublon des actes (testé à part : tests/doublons_actes_serveur.test.js) — coupé ici
+    doublons.reserverActes, doublons.libererReservations, doublons.messageDoublonEnCours, doublons.categoriesProtegeesDesFiches, doublons.nomValidePourActeProtege,
     { ...console, warn() {} });
   const appeler = async (corps, headers = {}) => {
     const res = { code: 200, corps: null, status(c) { this.code = c; return this; }, json(b) { this.corps = b; return this; } };

@@ -122,12 +122,12 @@ function executerBloc({ corps, rejeu = false, minutesReglees = 10, tables = TABL
   const fin = source.indexOf("// 15/10 : cette route crée aussi le DOSSIER", debut);
   assert.ok(debut > 0 && fin > debut, 'bloc anti-doublon introuvable dans POST /api/episodes');
   const { supabase, lire } = faussesTables(tables);
-  const audits = []; const res = { code: 200, corps: null, status(c) { this.code = c; return this; }, json(b) { this.corps = b; return this; } };
-  const f = new (Object.getPrototypeOf(async function () {}).constructor)('req', 'res', 'd', 'estRejeu', 'enregistrerAuditServeur', 'controleDoublonActeExpress', 'supabase', 'lireToutesLesPages', 'lireParLotsDIds', 'lireReglagesDirection', 'delaiDoublonActes', 'console', 'Date', source.slice(debut, fin));
+  const audits = []; const fins = []; const res = { code: 200, corps: null, statusCode: 200, status(c) { this.code = c; this.statusCode = c; return this; }, json(b) { this.corps = b; return this; }, once(ev, fn) { if (ev === 'finish') fins.push(fn); } };
+  const f = new (Object.getPrototypeOf(async function () {}).constructor)('req', 'res', 'd', 'estRejeu', 'enregistrerAuditServeur', 'controleDoublonActeExpress', 'supabase', 'lireToutesLesPages', 'lireParLotsDIds', 'lireReglagesDirection', 'delaiDoublonActes', 'console', 'Date', 'reserverActes', 'libererReservations', 'messageDoublonEnCours', 'categoriesProtegeesDesFiches', 'nomValidePourActeProtege', source.slice(debut, fin));
   const FauxDate = { now: () => MAINTENANT };
-  const exec = f({ headers: {} }, res, corps, () => rejeu, (_r, a, dt) => audits.push({ a, dt }),
-    (args) => u.controleDoublonActeExpress({ ...args, supabase, lire }), supabase, lire.lireToutesLesPages, lire.lireParLotsDIds, async () => ({ delaiDoublonActesMinutes: minutesReglees }), delaiDoublonActes, { ...console, error() {} }, FauxDate);
-  return exec.then((retour) => ({ res, audits, retour }));
+  const exec = f({ headers: {}, body: corps }, res, corps, () => rejeu, (_r, a, dt) => audits.push({ a, dt }),
+    (args) => u.controleDoublonActeExpress({ ...args, supabase, lire }), supabase, lire.lireToutesLesPages, lire.lireParLotsDIds, async () => ({ delaiDoublonActesMinutes: minutesReglees }), delaiDoublonActes, { ...console, error() {} }, FauxDate, u.reserverActes, u.libererReservations, u.messageDoublonEnCours, u.categoriesProtegeesDesFiches, u.nomValidePourActeProtege);
+  return exec.then((retour) => ({ res, audits, retour, terminer: () => fins.forEach(fn => fn()) }));
 }
 
 test('Route : vente EN DIRECT en doublon → 409 avec le code et le message, audit « doublon_acte_refuse », rien n\'est créé (la route s\'arrête avant tout insert)', async () => {
@@ -160,4 +160,69 @@ test('Câblage : le contrôle se fait APRÈS la vérification du prix de la fich
   assert.ok(bloc.indexOf('controleDoublonActeExpress({') < bloc.indexOf('numeroProvisoire()'), 'avant la création du dossier (numéro)');
   const debutPaiements = source.indexOf("app.post('/api/paiements'"); const finPaiements = source.indexOf("app.get('/api/depenses-caisse'");
   assert.ok(!/doublonsActes|controleDoublonActeExpress|doublon_acte/.test(source.slice(debutPaiements, finPaiements)));
+});
+
+// ---------- 01/12 : deux ventes simultanées (double clic) — #620 et #621 de « Jean Freana », 2 000 Gdes chacune, à 0,03 s d'écart, passaient TOUTES LES DEUX ----------
+test('Réservation : la 2e vente du même acte pour la même personne, reçue pendant que la 1re s\'enregistre, est refusée (le paiement de la 1re n\'existe pas encore)', () => {
+  u.viderReservations();
+  const t0 = MAINTENANT;
+  const r1 = u.reserverActes({ categories: ['sono'], nom: 'Jean Freana', localId: 'local-A', maintenantMs: t0 });
+  assert.strictEqual(r1.conflit, null);
+  const r2 = u.reserverActes({ categories: ['sono'], nom: 'freana JEAN', localId: 'local-B', maintenantMs: t0 + 30 });
+  assert.deepStrictEqual(r2.conflit, { categorie: 'sono', libelle: 'Sonographie' }, 'même personne (ordre et casse indifférents), autre vente → refus');
+  assert.deepStrictEqual(r2.cles, []);
+  assert.strictEqual(u.reserverActes({ categories: ['sono'], nom: 'Jean Freana', localId: 'local-A', maintenantMs: t0 + 400 }).conflit, null, 'la relance de LA MÊME vente (même identifiant local) n\'est pas un doublon');
+  assert.strictEqual(u.reserverActes({ categories: ['sono'], nom: 'Autre Personne', localId: 'local-C', maintenantMs: t0 + 40 }).conflit, null, 'une autre personne passe');
+  assert.strictEqual(u.reserverActes({ categories: ['ecg'], nom: 'Jean Freana', localId: 'local-D', maintenantMs: t0 + 50 }).conflit, null, 'un autre acte pour la même personne passe');
+  assert.strictEqual(u.reserverActes({ categories: ['sono'], nom: 'Jean Freana', localId: 'local-E', maintenantMs: t0 + u.DUREE_RESERVATION_MS + 1 }).conflit, null, 'la réservation expire (60 s) : on ne bloque pas plus longtemps que nécessaire');
+  u.viderReservations();
+});
+
+test('Réservation libérée quand la vente échoue : on peut recommencer tout de suite', () => {
+  u.viderReservations();
+  const r1 = u.reserverActes({ categories: ['sono', 'ecg'], nom: 'Marie Joseph', localId: 'a', maintenantMs: MAINTENANT });
+  assert.ok(u.reserverActes({ categories: ['ecg'], nom: 'Marie Joseph', localId: 'b', maintenantMs: MAINTENANT + 10 }).conflit);
+  u.libererReservations(r1.cles);
+  assert.strictEqual(u.reserverActes({ categories: ['sono'], nom: 'Marie Joseph', localId: 'b', maintenantMs: MAINTENANT + 20 }).conflit, null);
+  u.viderReservations();
+});
+
+test('Route : deux ventes simultanées pour la même personne et le même acte, base VIDE → UNE passe, l\'autre est refusée (409) ; en revanche une consultation « xx » ou un rejeu hors ligne passent toujours', async () => {
+  u.viderReservations();
+  const vide = () => ({ paiements: [], fiches: [] });
+  const corps = (loc) => ({ ...vente('Jean Freana', { sono: 2000 }), local_id: loc });
+  const [a, b] = await Promise.all([executerBloc({ corps: corps('local-1'), tables: vide() }), executerBloc({ corps: corps('local-2'), tables: vide() })]);
+  const codes = [a.res.code, b.res.code].sort();
+  assert.deepStrictEqual(codes, [200, 409], 'une seule passe');
+  const refusee = a.res.code === 409 ? a : b;
+  assert.strictEqual(refusee.res.corps.code, 'DOUBLON_ACTE_RECENT'); assert.match(refusee.res.corps.error, /en cours d'enregistrement/);
+  assert.strictEqual(refusee.audits[0].a, 'doublon_acte_refuse');
+  // Le rejeu hors ligne n'est jamais refusé, même avec une réservation en cours.
+  assert.strictEqual((await executerBloc({ corps: corps('local-3'), rejeu: true, tables: vide() })).res.code, 200);
+  // Une consultation « xx » n'est jamais réservée ni refusée.
+  assert.strictEqual((await executerBloc({ corps: vente('xx', { service: 500 }), tables: vide() })).res.code, 200);
+  assert.strictEqual((await executerBloc({ corps: vente('xx', { service: 500 }), tables: vide() })).res.code, 200);
+  u.viderReservations();
+});
+
+test('Route : si la vente est refusée ou échoue (statut >= 400), sa réservation est libérée à la fin de la réponse ; une vente réussie la garde', async () => {
+  u.viderReservations();
+  const t = () => ({ paiements: [], fiches: [] });
+  const c = (loc) => ({ ...vente('Rose Pierre', { ecg: 800 }), local_id: loc });
+  const a = await executerBloc({ corps: c('l1'), tables: t() });
+  assert.strictEqual(a.res.code, 200);
+  assert.strictEqual((await executerBloc({ corps: c('l2'), tables: t() })).res.code, 409, 'vente réussie : la réservation reste');
+  a.res.statusCode = 500; a.terminer(); // la 1re finit par une erreur serveur
+  assert.strictEqual((await executerBloc({ corps: c('l3'), tables: t() })).res.code, 200, 'réservation libérée après l\'échec');
+  u.viderReservations();
+});
+
+test('Câblage : la réservation est posée AVANT la lecture des paiements, de façon synchrone, et seulement pour une vente en direct avec nom valide', () => {
+  const debut = source.indexOf("// 30/11 (Esdras : « pas de doublons"); const fin = source.indexOf("// 15/10 : cette route crée aussi le DOSSIER", debut);
+  const bloc = source.slice(debut, fin);
+  assert.ok(bloc.indexOf('reserverActes(') > 0 && bloc.indexOf('reserverActes(') < bloc.indexOf('controleDoublonActeExpress({'), 'réservation avant le contrôle en base');
+  assert.match(bloc, /nomValidePourActeProtege\(d\.nom_patient\) && !estRejeu\(req\)/);
+  assert.match(bloc, /res\.once\('finish', \(\) => \{ if \(res\.statusCode >= 400\) libererReservations\(reservation\.cles\); \}\)/);
+  const entre = bloc.slice(bloc.indexOf('const reservation = reserverActes('), bloc.indexOf('if (reservation.conflit)'));
+  assert.ok(!/await/.test(entre), 'aucun await entre la lecture et l\'écriture de la réservation');
 });
