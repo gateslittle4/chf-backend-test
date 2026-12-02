@@ -67,6 +67,39 @@ async function lireSessionsOuvertes(supabase, journal) {
   return (ligne && ligne.items) || [];
 }
 
+// 02/12 : jamais fermer un poste AVANT sa dernière opération. Cas réel : la direction a mis la fin du poste Jour à 17h ; le poste d'une caissière ouvert le 30/11 à 16:00:39 (limite d'origine : le lendemain 16h) a alors vu sa limite
+// « reculer » au 30/11 17:00, déjà passée depuis longtemps — le poste a été fermé À CETTE DATE alors qu'elle avait encaissé jusqu'au lendemain après-midi : 25 ventes (40 450 Gdes) n'étaient plus dans aucun poste.
+// Règle : fermeture = la plus tardive entre la limite et la dernière opération de la personne dans ce poste (paiement, autre revenu, sortie de caisse accordée) + 1 s. En marche normale (le serveur ferme à la minute de la limite,
+// plus aucune vente possible ensuite) la dernière opération est avant la limite : rien ne change. Lecture impossible : on garde la limite (comportement d'avant), jamais d'échec.
+const MARGE_MS = 1000;
+async function derniereOperation(supabase, session) {
+  if (!supabase || !session || !session.uid || !session.ouvertureISO) return null;
+  const sources = [
+    { table: 'paiements', uid: 'traite_par_uid', date: 'date_paiement', nulle: 'supprime_le' },
+    { table: 'autres_revenus', uid: 'caissier_uid', date: 'date_revenu' },
+    { table: 'depenses_caisse', uid: 'caissier_uid', date: 'date_reponse', egal: ['statut', 'accorde'] },
+  ];
+  let meilleur = null;
+  for (const src of sources) {
+    try {
+      let q = supabase.from(src.table).select(src.date).eq(src.uid, session.uid).gte(src.date, session.ouvertureISO);
+      if (src.egal) q = q.eq(src.egal[0], src.egal[1]);
+      if (src.nulle) q = q.is(src.nulle, null);
+      const { data, error } = await q.order(src.date, { ascending: false }).limit(1);
+      if (error || !Array.isArray(data) || data.length === 0) continue;
+      const t = Date.parse(data[0][src.date]);
+      if (Number.isFinite(t) && (meilleur === null || t > meilleur)) meilleur = t;
+    } catch (_) { /* lecture impossible : on garde la limite */ }
+  }
+  return meilleur;
+}
+// → { fermeture (ms), ajustee: bool }
+async function dateDeFermeture(supabase, session, limite, maintenantMs) {
+  const derniere = await derniereOperation(supabase, session);
+  if (derniere === null || derniere + MARGE_MS <= limite) return { fermeture: limite, ajustee: false };
+  return { fermeture: Math.min(derniere + MARGE_MS, Math.max(limite, maintenantMs)), ajustee: true };
+}
+
 // Ferme tous les postes expirés. Relit la liste juste avant d'écrire. Ne lève jamais : renvoie le nombre de postes fermés.
 async function fermerPostesExpires({ supabase, maintenant = () => Date.now(), journal = console }) {
   try {
@@ -77,17 +110,18 @@ async function fermerPostesExpires({ supabase, maintenant = () => Date.now(), jo
     if (!fermetureAutoActive(reglages)) return 0; // 28/10 : fermeture manuelle — chaque personne ferme son poste après avoir compté l'argent, rien n'est fermé tout seul
     const aFermer = sessionsAFermer(sessions, maintenant(), heuresFinPoste(reglages));
     if (aFermer.length === 0) return 0;
-    const maj = aFermer.map(({ session, limite }) => ({ id: session.id, champs: {
-      fermetureISO: new Date(limite).toISOString(), comptantRemis: null, fondConserve: null, statut: 'fermee', fermetureAuto: true,
-      justification: "Fermeture automatique : aucune réponse à « garder le poste actif ? » — argent non compté.",
+    const fins = await Promise.all(aFermer.map(({ session, limite }) => dateDeFermeture(supabase, session, limite, maintenant())));
+    const maj = aFermer.map(({ session }, i) => ({ id: session.id, champs: {
+      fermetureISO: new Date(fins[i].fermeture).toISOString(), comptantRemis: null, fondConserve: null, statut: 'fermee', fermetureAuto: true,
+      justification: "Fermeture automatique : aucune réponse à « garder le poste actif ? » — argent non compté." + (fins[i].ajustee ? " Fermé à l'heure de la dernière opération de la personne (elle avait continué après l'heure limite)." : ''),
     } }));
     const { error: erreurEcriture } = await supabase.rpc('definir_champs_catalogue_lot', { p_type: 'sessions_caisse', p_maj: maj });
     if (erreurEcriture) { journal.warn('Fermeture auto des postes : écriture impossible — ' + erreurEcriture.message); return 0; }
-    for (const { session, limite } of aFermer) {
+    for (const [i, { session, limite }] of aFermer.entries()) {
       try {
         await supabase.from('audit_log').insert({
           id: require('node:crypto').randomUUID(), action: 'fermeture_auto_session_caisse', effectue_par: 'système', effectue_par_uid: null,
-          details: { poste: session.poste, caissier: session.nom, uid: session.uid, ouverture: session.ouvertureISO, fermeture: new Date(limite).toISOString() },
+          details: { poste: session.poste, caissier: session.nom, uid: session.uid, ouverture: session.ouvertureISO, fermeture: new Date(fins[i].fermeture).toISOString(), ...(fins[i].ajustee ? { limite: new Date(limite).toISOString(), ajustee_derniere_operation: true } : {}) },
           date: new Date(maintenant()).toISOString(),
         });
       } catch (e) { journal.warn('Audit de fermeture auto non enregistré : ' + e.message); }
@@ -100,4 +134,4 @@ async function fermerPostesExpires({ supabase, maintenant = () => Date.now(), jo
   }
 }
 
-module.exports = { FUSEAU_HAITI, PROLONGATION_MS, partiesHaiti, instantHaiti, limiteHabituelle, limiteEffective, sessionsAFermer, fermerPostesExpires };
+module.exports = { derniereOperation, dateDeFermeture, FUSEAU_HAITI, PROLONGATION_MS, partiesHaiti, instantHaiti, limiteHabituelle, limiteEffective, sessionsAFermer, fermerPostesExpires };

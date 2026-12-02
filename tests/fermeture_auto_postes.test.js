@@ -145,3 +145,75 @@ test("28/10 : fermeture automatique coupée dans Paramètres (fermetureAutoPoste
   const auto = faux(ouvert, { reglages: { fermetureAutoPostes: true } });
   assert.strictEqual(await fermerPostesExpires({ supabase: auto, maintenant: () => new Date('2026-10-20T12:00:00Z').getTime(), journal: silencieux }), 1, 'activée : le poste oublié est fermé');
 });
+
+// ---------- 02/12 : un poste n'est jamais fermé AVANT sa dernière opération ----------
+// Cas réel : fin du poste Jour passée à 17h ; le poste de la caissière ouvert le 30/11 à 16:00:39 (limite d'avant : le lendemain 16h) est devenu « expiré » au 30/11 17:00 et a été fermé À CETTE DATE,
+// alors qu'elle avait encaissé jusqu'au lendemain 14:37 : 25 ventes (40 450 Gdes) n'étaient plus dans aucun poste.
+function fauxAvecOperations(items, tables, { reglages = {} } = {}) {
+  const base = faux(items, { reglages });
+  const fromBase = base.from.bind(base);
+  base.from = (table) => {
+    if (!tables[table]) return fromBase(table);
+    const filtres = []; let colTri = null;
+    const q = {
+      select() { return q; },
+      eq(c, v) { filtres.push((r) => r[c] === v); return q; },
+      gte(c, v) { filtres.push((r) => String(r[c]) >= v); return q; },
+      is(c, v) { filtres.push((r) => (r[c] ?? null) === v); return q; },
+      order(c) { colTri = c; return q; },
+      limit(n) { return Promise.resolve({ data: tables[table].filter(r => filtres.every(f => f(r))).sort((a, b) => String(b[colTri]).localeCompare(String(a[colTri]))).slice(0, n).map(r => ({ [colTri]: r[colTri] })), error: null }); },
+    };
+    return q;
+  };
+  return base;
+}
+const SESSION_ESTHERLINE = { id: 'est', uid: 'u-est', nom: 'estherline', statut: 'ouverte', poste: 'jour', ouvertureISO: '2026-11-30T21:00:39.226Z' };
+const MAINTENANT_INCIDENT = new Date('2026-12-02T09:25:00Z').getTime(); // le serveur s'aperçoit de la nouvelle limite le 02/12 à 04:25 (Haïti)
+const REGL_17H = { heureFinPosteJour: 17, heureFinPosteNuit: 9 };
+
+test('Cas réel : limite reculée au 30/11 17:00 par le nouveau réglage, mais la caissière a encaissé jusqu\'au 01/12 14:37 → fermé à sa DERNIÈRE opération (+1 s), pas la veille', async () => {
+  const supabase = fauxAvecOperations([SESSION_ESTHERLINE], { paiements: [
+    { traite_par_uid: 'u-est', date_paiement: '2026-11-30T21:30:00.000Z', supprime_le: null },
+    { traite_par_uid: 'u-est', date_paiement: '2026-11-30T22:06:00.000Z', supprime_le: null },
+    { traite_par_uid: 'u-est', date_paiement: '2026-12-01T19:37:05.500Z', supprime_le: null },
+    { traite_par_uid: 'u-autre', date_paiement: '2026-12-02T08:00:00.000Z', supprime_le: null }, // une autre personne : ne compte pas
+    { traite_par_uid: 'u-est', date_paiement: '2026-12-02T08:30:00.000Z', supprime_le: '2026-12-02T08:31:00Z' }, // à la corbeille : ne compte pas
+  ] }, { reglages: REGL_17H });
+  assert.strictEqual(await fermerPostesExpires({ supabase, maintenant: () => MAINTENANT_INCIDENT, journal: silencieux }), 1);
+  const champs = supabase.ecrit[0][1].p_maj[0].champs;
+  assert.strictEqual(champs.fermetureISO, '2026-12-01T19:37:06.500Z', 'dernière opération + 1 s');
+  assert.strictEqual(champs.comptantRemis, null); assert.strictEqual(champs.fermetureAuto, true);
+  assert.match(champs.justification, /dernière opération/);
+  assert.strictEqual(supabase.audits[0].details.fermeture, '2026-12-01T19:37:06.500Z');
+  assert.strictEqual(supabase.audits[0].details.limite, '2026-11-30T22:00:00.000Z');
+  assert.strictEqual(supabase.audits[0].details.ajustee_derniere_operation, true);
+});
+
+test('Marche normale : dernière opération AVANT la limite → fermeture exactement à la limite, comme avant (aucun changement)', async () => {
+  const supabase = fauxAvecOperations([{ ...SESSION_ESTHERLINE, ouvertureISO: '2026-12-01T13:08:00.000Z' }], { paiements: [{ traite_par_uid: 'u-est', date_paiement: '2026-12-01T20:59:00.000Z', supprime_le: null }] });
+  assert.strictEqual(await fermerPostesExpires({ supabase, maintenant: () => new Date('2026-12-01T21:00:30Z').getTime(), journal: silencieux }), 1);
+  assert.strictEqual(supabase.ecrit[0][1].p_maj[0].champs.fermetureISO, '2026-12-01T21:00:00.000Z');
+  assert.ok(!/dernière opération/.test(supabase.ecrit[0][1].p_maj[0].champs.justification));
+  assert.strictEqual(supabase.audits[0].details.ajustee_derniere_operation, undefined);
+});
+
+test('Aucune opération dans le poste → la limite ; autres revenus et sorties de caisse ACCORDÉES comptent aussi (une sortie refusée non)', async () => {
+  const sans = fauxAvecOperations([SESSION_ESTHERLINE], { paiements: [], autres_revenus: [], depenses_caisse: [] }, { reglages: REGL_17H });
+  await fermerPostesExpires({ supabase: sans, maintenant: () => MAINTENANT_INCIDENT, journal: silencieux });
+  assert.strictEqual(sans.ecrit[0][1].p_maj[0].champs.fermetureISO, '2026-11-30T22:00:00.000Z');
+  const avec = fauxAvecOperations([SESSION_ESTHERLINE], { paiements: [{ traite_par_uid: 'u-est', date_paiement: '2026-11-30T22:30:00.000Z', supprime_le: null }],
+    autres_revenus: [{ caissier_uid: 'u-est', date_revenu: '2026-12-01T15:00:00.000Z' }],
+    depenses_caisse: [{ caissier_uid: 'u-est', date_reponse: '2026-12-01T16:00:00.000Z', statut: 'accorde' }, { caissier_uid: 'u-est', date_reponse: '2026-12-01T18:00:00.000Z', statut: 'refuse' }] }, { reglages: REGL_17H });
+  await fermerPostesExpires({ supabase: avec, maintenant: () => MAINTENANT_INCIDENT, journal: silencieux });
+  assert.strictEqual(avec.ecrit[0][1].p_maj[0].champs.fermetureISO, '2026-12-01T16:00:01.000Z', 'la sortie accordée de 16:00 est la dernière opération ; la refusée de 18:00 ne compte pas');
+});
+
+test('Lecture des opérations impossible (table en panne) → la limite, jamais d\'échec de la fermeture ; la fermeture n\'est jamais plus tardive que « maintenant »', async () => {
+  const panne = fauxAvecOperations([SESSION_ESTHERLINE], {}, { reglages: REGL_17H }); // aucune table d'opérations : le faux lève « table paiements »
+  assert.strictEqual(await fermerPostesExpires({ supabase: panne, maintenant: () => MAINTENANT_INCIDENT, journal: silencieux }), 1);
+  assert.strictEqual(panne.ecrit[0][1].p_maj[0].champs.fermetureISO, '2026-11-30T22:00:00.000Z');
+  const { dateDeFermeture } = require('../utils/fermetureAutoPostes');
+  const futur = fauxAvecOperations([], { paiements: [{ traite_par_uid: 'u-est', date_paiement: '2026-12-09T00:00:00.000Z', supprime_le: null }] });
+  const r = await dateDeFermeture(futur, SESSION_ESTHERLINE, Date.parse('2026-11-30T22:00:00Z'), MAINTENANT_INCIDENT);
+  assert.strictEqual(r.fermeture, MAINTENANT_INCIDENT, 'plafonné à maintenant');
+});
