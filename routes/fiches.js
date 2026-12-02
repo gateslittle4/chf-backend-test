@@ -6,6 +6,8 @@ const { evaluerRetraitCaisse, evaluerRestaurationCaisse, estRefusSolde, MOTIF_MI
 const { middlewareHeureServeur, appliquerHeureAuPaiement, estRejeu, ENTETE_HEURE } = require('../utils/heureServeur');
 const { estFonctionAbsente, estRefusRemboursement, messageRefusRemboursement } = require('../utils/soldeAtomique');
 const { verifierTotalFiche, verifierPaiementContreFiche, MODES_VENTE } = require('../utils/verificationPrixFiche');
+const { lignesEnDouble, regleActive } = require('../utils/uneSeuleFoisParFiche');
+const { lireReglagesDirection } = require('../utils/reglagesDirection');
 
 module.exports = function monterFiches(app, { aPermission, enregistrerAuditServeur, estUnVraiUuid, supabase }) { // @enveloppe
 // 19/10 (Esdras) : UN SEUL acte de naissance par épisode (accouchement, césarienne, délivrance : voir utils/actesNaissance.js). Contrôle placé AVANT la route de création (la route elle-même reste inchangée).
@@ -41,6 +43,30 @@ app.use('/api/episodes', (req, res, next) => {
   const verdict = conflitActeNaissance({ lignesNouvelles: req.body.fiches.flatMap(f => (f && f.rawState && f.rawState.lignesCalcul) || (f && f.raw_state && f.raw_state.lignesCalcul) || []) });
   if (verdict.conflit) return res.status(409).json({ error: verdict.message, code: 'ACTE_NAISSANCE_MULTIPLE' });
   return next();
+});
+
+// 02/12 (Esdras : « on ne peut pas faire deux unités dans une seule fiche : examen, sono, ECG, PAP test, consultation, urgence ; deux sonos différentes : oui ») : même règle que l'écran (utils/uneSeuleFoisParFiche.js), revérifiée ici
+// pour ceux qui contournent l'écran. Le même acte ne peut être ni en quantité 2, ni sur deux lignes d'une même fiche ; deux actes DIFFÉRENTS d'une même rubrique passent. Médicaments et autres actes : jamais concernés.
+// Refus 400 « ACTE_EN_DOUBLE ». Un REJEU de la file hors ligne n'est jamais refusé (l'argent est déjà encaissé) : seulement signalé au journal (« acte_en_double_suspect »). Réglage « uneSeuleFoisParFiche » (activé par défaut ; false = coupé).
+async function controleActeEnDouble(req, res, next, listesDeLignes, route) {
+  try {
+    const doubles = listesDeLignes.flatMap(l => lignesEnDouble(l));
+    if (doubles.length === 0) return next();
+    if (!regleActive(await lireReglagesDirection(supabase))) return next();
+    const details = { actes: doubles.map(d => ({ nom: d.nom, rubrique: d.sub, raison: d.raison })), route };
+    if (estRejeu(req)) { enregistrerAuditServeur(req, 'acte_en_double_suspect', { ...details, hors_ligne: true }); return next(); }
+    enregistrerAuditServeur(req, 'acte_en_double_refuse', details);
+    return res.status(400).json({ error: doubles[0].message, code: 'ACTE_EN_DOUBLE', actes: details.actes });
+  } catch (e) { console.error('Contrôle « une seule fois par fiche » indisponible (fiche laissée passer) :', e.message); return next(); }
+}
+app.use('/api/fiches', (req, res, next) => {
+  if (req.method !== 'POST' || (req.path !== '/' && req.path !== '') || !req.body) return next();
+  const lignes = (req.body.raw_state && req.body.raw_state.lignesCalcul) || (req.body.rawState && req.body.rawState.lignesCalcul);
+  return controleActeEnDouble(req, res, next, [lignes || []], '/api/fiches');
+});
+app.use('/api/episodes', (req, res, next) => {
+  if (req.method !== 'POST' || (req.path !== '/' && req.path !== '') || !req.body || !Array.isArray(req.body.fiches) || req.body.import_sauvegarde === true) return next();
+  return controleActeEnDouble(req, res, next, req.body.fiches.map(f => (f && f.rawState && f.rawState.lignesCalcul) || (f && f.raw_state && f.raw_state.lignesCalcul) || []), '/api/episodes');
 });
 
 // Fiches — rattachées à un épisode. Appelée depuis le Calculateur (caisse_travailler) ET

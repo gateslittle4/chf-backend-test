@@ -64,6 +64,8 @@ GET /api/episodes/:id/transferts
 PATCH /api/episodes/:id/lit
 USE /api/fiches
 USE /api/episodes
+USE /api/fiches
+USE /api/episodes
 POST /api/fiches
 GET /api/fiches/episode/:episodeId
 DELETE /api/fiches/:id
