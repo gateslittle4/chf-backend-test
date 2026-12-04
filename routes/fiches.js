@@ -6,7 +6,7 @@ const { evaluerRetraitCaisse, evaluerRestaurationCaisse, estRefusSolde, MOTIF_MI
 const { middlewareHeureServeur, appliquerHeureAuPaiement, estRejeu, ENTETE_HEURE } = require('../utils/heureServeur');
 const { estFonctionAbsente, estRefusRemboursement, messageRefusRemboursement } = require('../utils/soldeAtomique');
 const { verifierTotalFiche, verifierPaiementContreFiche, MODES_VENTE } = require('../utils/verificationPrixFiche');
-const { lignesEnDouble, regleActive } = require('../utils/uneSeuleFoisParFiche');
+const { lignesEnDouble, actesMultiples, regleActive } = require('../utils/uneSeuleFoisParFiche');
 const { lireReglagesDirection } = require('../utils/reglagesDirection');
 
 module.exports = function monterFiches(app, { aPermission, enregistrerAuditServeur, estUnVraiUuid, supabase }) { // @enveloppe
@@ -48,12 +48,23 @@ app.use('/api/episodes', (req, res, next) => {
 // 02/12 (Esdras : « on ne peut pas faire deux unités dans une seule fiche : examen, sono, ECG, PAP test, consultation, urgence ; deux sonos différentes : oui ») : même règle que l'écran (utils/uneSeuleFoisParFiche.js), revérifiée ici
 // pour ceux qui contournent l'écran. Le même acte ne peut être ni en quantité 2, ni sur deux lignes d'une même fiche ; deux actes DIFFÉRENTS d'une même rubrique passent. Médicaments et autres actes : jamais concernés.
 // Refus 400 « ACTE_EN_DOUBLE ». Un REJEU de la file hors ligne n'est jamais refusé (l'argent est déjà encaissé) : seulement signalé au journal (« acte_en_double_suspect »). Réglage « uneSeuleFoisParFiche » (activé par défaut ; false = coupé).
+// 04/12 (Esdras : « un endroit où ajouter un acte et dire combien MAX on peut mettre ») : chaque acte du catalogue peut porter son `maxParFiche`, qui remplace la règle par défaut (1). Le serveur ne lit le catalogue des actes
+// (gardé 20 s en mémoire) que pour une fiche où un acte apparaît plus d'une fois : les fiches ordinaires ne coûtent aucune lecture de plus.
+let cacheActes = { t: 0, actes: null };
+async function lireActesCatalogue() {
+  if (cacheActes.actes && Date.now() - cacheActes.t < 20000) return cacheActes.actes;
+  const { data } = await supabase.from('catalog').select('items').eq('type', 'actes').maybeSingle();
+  const actes = data && Array.isArray(data.items) ? data.items : [];
+  cacheActes = { t: Date.now(), actes };
+  return actes;
+}
 async function controleActeEnDouble(req, res, next, listesDeLignes, route) {
   try {
-    const doubles = listesDeLignes.flatMap(l => lignesEnDouble(l));
+    if (!listesDeLignes.some(l => actesMultiples(l).length > 0)) return next();
+    const opts = { actes: await lireActesCatalogue(), regleActive: regleActive(await lireReglagesDirection(supabase)) };
+    const doubles = listesDeLignes.flatMap(l => lignesEnDouble(l, opts));
     if (doubles.length === 0) return next();
-    if (!regleActive(await lireReglagesDirection(supabase))) return next();
-    const details = { actes: doubles.map(d => ({ nom: d.nom, rubrique: d.sub, raison: d.raison })), route };
+    const details = { actes: doubles.map(d => ({ nom: d.nom, rubrique: d.sub, raison: d.raison, max: d.max })), route };
     if (estRejeu(req)) { enregistrerAuditServeur(req, 'acte_en_double_suspect', { ...details, hors_ligne: true }); return next(); }
     enregistrerAuditServeur(req, 'acte_en_double_refuse', details);
     return res.status(400).json({ error: doubles[0].message, code: 'ACTE_EN_DOUBLE', actes: details.actes });
