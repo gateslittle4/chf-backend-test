@@ -15,22 +15,23 @@ test('Règle : examens, sono, ECG, PAP test, consultations/urgences — le même
 });
 
 // ---------- les deux contrôles de routes, sur le vrai texte de routes/fiches.js ----------
-function monter({ reglages = {}, rejeu = false } = {}) {
+function monter({ reglages = {}, rejeu = false, actes = [] } = {}) {
   const debut = source.indexOf("// 02/12 (Esdras : « on ne peut pas faire deux unités");
   const fin = source.indexOf("// Fiches — rattachées à un épisode. Appelée depuis le Calculateur", debut);
   assert.ok(debut > 0 && fin > debut, 'bloc « une seule fois par fiche » introuvable dans routes/fiches.js');
   const mw = {}; const audits = [];
   const app = { use: (chemin, fn) => { mw[chemin] = fn; } };
-  const supabase = { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { items: reglages }, error: null }) }) }) }) };
-  new Function('app', 'supabase', 'enregistrerAuditServeur', 'estRejeu', 'lireReglagesDirection', 'lignesEnDouble', 'regleActive', 'console', source.slice(debut, fin))(
-    app, supabase, (_r, a, d) => audits.push({ a, d }), () => rejeu, async (sb) => (await sb.from('catalog').select().eq().maybeSingle()).data.items, u.lignesEnDouble, u.regleActive, { ...console, error() {} });
+  const lectures = { actes: 0 };
+  const supabase = { from: () => ({ select: () => ({ eq: (_c, type) => ({ maybeSingle: async () => { if (type === 'actes') lectures.actes++; return { data: { items: type === 'actes' ? actes : reglages }, error: null }; } }) }) }) };
+  new Function('app', 'supabase', 'enregistrerAuditServeur', 'estRejeu', 'lireReglagesDirection', 'lignesEnDouble', 'actesMultiples', 'regleActive', 'console', source.slice(debut, fin))(
+    app, supabase, (_r, a, d) => audits.push({ a, d }), () => rejeu, async (sb) => (await sb.from('catalog').select().eq('type', 'parametres').maybeSingle()).data.items, u.lignesEnDouble, u.actesMultiples, u.regleActive, { ...console, error() {} });
   const appeler = async (chemin, corps, methode = 'POST') => {
     const req = { method: methode, path: '/', body: corps, user: { id: 'u1' } };
     const res = { code: 200, corps: null, status(c) { this.code = c; return this; }, json(b) { this.corps = b; return this; } };
     let suite = false; await mw[chemin](req, res, () => { suite = true; });
     return { res, suite, audits };
   };
-  return { appeler, audits };
+  return { appeler, audits, lectures };
 }
 
 test('POST /api/fiches : la même sonographie deux fois → 400 ACTE_EN_DOUBLE avec le message ; deux sonos différentes, un médicament en quantité 30 → passent', async () => {
@@ -69,4 +70,28 @@ test('Câblage : les deux contrôles sont dans routes/fiches.js APRÈS les règl
   const iUneFois = source.indexOf("controleActeEnDouble(req, res, next, [lignes || []], '/api/fiches')");
   assert.ok(iNaissance > 0 && iUneFois > iNaissance);
   assert.match(source, /Contrôle « une seule fois par fiche » indisponible \(fiche laissée passer\)/);
+});
+
+// ---------- 04/12 : le MAXIMUM écrit sur chaque acte du catalogue (Tarifs Actes) ----------
+test('Maximum d\'un acte (catalogue) : 3 Glycémies passent, la 4e est refusée avec « 3 au plus par fiche » ; une rubrique libre (pansement) peut être limitée ; sans maximum, défaut inchangé', async () => {
+  const actes = [{ id: 'g', nom: 'Glycémie', sub: 'labo', maxParFiche: 3 }, { id: 'p', nom: 'Pansement', sub: 'pansement', maxParFiche: 2 }, { id: 's', nom: 'Sonographie Pelvienne', sub: 'sono' }];
+  const { appeler, audits } = monter({ actes });
+  const ligne = (id, nom, sub, qte) => ({ type: 'acte', itemId: id, nom, sub, qte });
+  assert.strictEqual((await appeler('/api/fiches', { episode_id: 'e', raw_state: { lignesCalcul: [ligne('g', 'Glycémie', 'labo', 3)] } })).suite, true, '3 sur un maximum de 3');
+  const refus = await appeler('/api/fiches', { episode_id: 'e', raw_state: { lignesCalcul: [ligne('g', 'Glycémie', 'labo', 2), ligne('g', 'Glycémie', 'labo', 2)] } });
+  assert.strictEqual(refus.res.code, 400); assert.match(refus.res.corps.error, /« Glycémie » : 3 au plus par fiche/); assert.strictEqual(refus.res.corps.actes[0].max, 3);
+  assert.strictEqual((await appeler('/api/fiches', { episode_id: 'e', raw_state: { lignesCalcul: [ligne('p', 'Pansement', 'pansement', 3)] } })).res.code, 400, 'un pansement limité à 2');
+  assert.strictEqual((await appeler('/api/fiches', { episode_id: 'e', raw_state: { lignesCalcul: [ligne('p', 'Pansement', 'pansement', 2)] } })).suite, true);
+  assert.strictEqual((await appeler('/api/fiches', { episode_id: 'e', raw_state: { lignesCalcul: [ligne('s', 'Sonographie Pelvienne', 'sono', 2)] } })).res.code, 400, 'sans maximum : le défaut (1) reste');
+  assert.ok(audits.length >= 3);
+});
+test('Réglage « une seule fois » coupé : la règle par défaut tombe, mais un maximum écrit sur l\'acte reste appliqué ; une fiche ordinaire ne lit pas le catalogue', async () => {
+  const actes = [{ id: 'p', nom: 'Pansement', sub: 'pansement', maxParFiche: 2 }, { id: 's', nom: 'Sonographie Pelvienne', sub: 'sono' }];
+  const m = monter({ actes, reglages: { uneSeuleFoisParFiche: false } });
+  const ligne = (id, nom, sub, qte) => ({ type: 'acte', itemId: id, nom, sub, qte });
+  assert.strictEqual((await m.appeler('/api/fiches', { episode_id: 'e', raw_state: { lignesCalcul: [ligne('s', 'Sonographie Pelvienne', 'sono', 2)] } })).suite, true, 'défaut coupé');
+  assert.strictEqual((await m.appeler('/api/fiches', { episode_id: 'e', raw_state: { lignesCalcul: [ligne('p', 'Pansement', 'pansement', 3)] } })).res.code, 400, 'maximum explicite appliqué');
+  const ordinaire = monter({ actes });
+  await ordinaire.appeler('/api/fiches', { episode_id: 'e', raw_state: { lignesCalcul: [ligne('s', 'Sonographie Pelvienne', 'sono', 1), ligne('p', 'Pansement', 'pansement', 1), { type: 'med', nom: 'Para', qte: 30 }] } });
+  assert.strictEqual(ordinaire.lectures.actes, 0, 'aucun acte en double : le catalogue n\'est pas lu');
 });
