@@ -161,6 +161,16 @@ app.patch('/api/catalog/:type/champs', async (req, res) => {
       return res.status(403).json({ error: "Tu ne peux modifier que ta propre session de caisse." });
     }
   }
+  // 08/12 (Esdras) : le % maximum d'exonération d'un médicament (exonerationMax, Pharmacie > Médicament/Exonération) se règle avec catalogue_gerer (direction, pharmacienne en chef) —
+  // jamais avec le seul droit de caisse, qui passe par cette même route pour le compteur d'usage. Valeur : un nombre de 0 à 100.
+  if (maj.some(m => m && m.champs && typeof m.champs === 'object' && Object.prototype.hasOwnProperty.call(m.champs, 'exonerationMax'))) {
+    if (type !== 'medicaments') return res.status(400).json({ error: "exonerationMax n'existe que pour les médicaments." });
+    if (!(await aPermission(req.user.id, 'catalogue_gerer'))) {
+      return res.status(403).json({ error: "Permission 'catalogue_gerer' requise pour régler l'exonération d'un médicament.", code: 'EXONERATION_MEDICAMENT_NON_AUTORISEE' });
+    }
+    const invalide = maj.find(m => m && m.champs && Object.prototype.hasOwnProperty.call(m.champs, 'exonerationMax') && !(Number.isFinite(Number(m.champs.exonerationMax)) && Number(m.champs.exonerationMax) >= 0 && Number(m.champs.exonerationMax) <= 100));
+    if (invalide) return res.status(400).json({ error: "Le % d'exonération doit être un nombre entre 0 et 100.", code: 'EXONERATION_MEDICAMENT_INVALIDE' });
+  }
   const { data, error } = await supabase.rpc('definir_champs_catalogue_lot', { p_type: type, p_maj: maj });
   if (error) {
     if (error.code === '42883') {
