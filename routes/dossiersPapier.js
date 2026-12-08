@@ -4,8 +4,13 @@
 //  - Un mouvement coché par erreur est ANNULÉ (annule = true, avec qui et quand), jamais effacé.
 //  - La sortie « automatique » (un médicament acheté à la caisse) est DÉDUITE des paiements À LA LECTURE (GET /api/dossiers-papier/suivi, voir utils/suiviDossiersPapier.js) : rien n'est écrit dans le chemin
 //    de l'argent (POST /api/paiements est inchangé), et l'archiviste — qui n'a pas le droit de lire les paiements — voit quand même l'état et la date de sortie.
+//  - 08/12 (Esdras : « dans archiviste, qu'on modifie directement le numéro du dossier et le nom du patient dans le même onglet, avec un petit crayon ») : PATCH /api/dossiers-papier/dossiers/:id,
+//    avec le même droit (archiviste ou direction) — l'archiviste n'a ni fiche_patient_modifier ni caisse_travailler, donc ne pouvait pas le faire par les routes de la Fiche Patient.
 //  - Tant que sql/mouvements_dossier_papier.sql n'est pas appliqué, la lecture renvoie une liste vide et l'écriture répond 503 avec la consigne.
 const { construireSuivi, fenetreJourHaiti } = require('../utils/suiviDossiersPapier');
+const { formaterNomPropre } = require('../utils/dossiers');
+const { erreurNumeroDossier } = require('../utils/numeroDossier');
+const { anciensNomsApresRenommage } = require('../utils/naissance');
 
 module.exports = function monterDossiersPapier(app, { aPermission, enregistrerAuditServeur, lireParLotsDIds, lireToutesLesPages, supabase }) { // @enveloppe
 const tableDossiersPapierAbsente = (e) => /mouvements_dossier_papier/.test(String(e && e.message)) && /does not exist|schema cache|relation/.test(String(e && e.message));
@@ -99,5 +104,59 @@ app.patch('/api/dossiers-papier/mouvements/:id/annuler', async (req, res) => {
   if (!data) return res.status(404).json({ error: 'Mouvement introuvable, ou déjà annulé.' });
   await enregistrerAuditServeur(req, 'dossier_papier_annule', { dossier_id: data.dossier_id, type: data.type, mouvement_id: data.id });
   res.json({ success: true, mouvement: data });
+});
+// 08/12 : corriger le numéro et/ou le nom d'un dossier depuis l'onglet Archiviste. Corps : { numero_dossier?, nom? } (au moins un). Le numéro passe par la même fonction Postgres que
+// POST /api/dossiers/:id/numero (unicité, 409 si déjà pris) et est fait EN PREMIER : s'il est refusé, rien n'a changé. Le nom est mis en forme comme partout (majuscules) et l'ancien
+// nom est gardé dans anciens_noms. Les deux gestes sont écrits dans le journal d'audit.
+app.patch('/api/dossiers-papier/dossiers/:id', async (req, res) => {
+  if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  const corps = req.body && typeof req.body === 'object' ? req.body : {};
+  const veutNumero = corps.numero_dossier !== undefined;
+  const veutNom = corps.nom !== undefined;
+  if (!veutNumero && !veutNom) return res.status(400).json({ error: 'Indique le numéro de dossier et/ou le nom à changer.' });
+  if (veutNom) {
+    if (typeof corps.nom !== 'string' || !corps.nom.trim()) return res.status(400).json({ error: 'Le nom est requis.' });
+    if (corps.nom.length > 200) return res.status(400).json({ error: 'Le nom est trop long (200 caractères au plus).' });
+  }
+  if (veutNumero) {
+    const erreurNumero = erreurNumeroDossier(corps.numero_dossier);
+    if (erreurNumero) return res.status(400).json({ error: erreurNumero });
+  }
+  const { data: avant, error: erreurLecture } = await supabase.from('dossiers').select('id, nom, numero_dossier, anciens_noms').eq('id', req.params.id).maybeSingle();
+  if (erreurLecture && erreurLecture.code !== '42703' && erreurLecture.code !== '22P02') return res.status(500).json({ error: erreurLecture.message });
+  let dossierAvant = avant;
+  if (erreurLecture && erreurLecture.code === '42703') { // colonne anciens_noms absente (SQL pas collé) : on relit sans elle
+    const { data: sans } = await supabase.from('dossiers').select('id, nom, numero_dossier').eq('id', req.params.id).maybeSingle();
+    dossierAvant = sans;
+  }
+  if (!dossierAvant) return res.status(404).json({ error: 'Dossier introuvable.' });
+  const resultat = { id: dossierAvant.id, nom: dossierAvant.nom, numero_dossier: dossierAvant.numero_dossier };
+  if (veutNumero) {
+    const numero = String(corps.numero_dossier).trim();
+    if (numero !== String(dossierAvant.numero_dossier || '')) {
+      const { data, error } = await supabase.rpc('attribuer_numero_dossier', { p_dossier: req.params.id, p_numero: numero });
+      if (error) {
+        if (['42883', 'PGRST202'].includes(String(error.code))) return res.status(503).json({ error: "Le script sql/numero_dossier_compteur.sql n'est pas encore collé dans Supabase : le changement de numéro n'est pas disponible." });
+        const statut = { CHF30: 400, CHF31: 404, CHF32: 409 }[error.code] || (error.code === '22P02' ? 404 : 500);
+        return res.status(statut).json({ error: error.message });
+      }
+      resultat.numero_dossier = (data && data.numero) || numero;
+      if (!data || !data.inchange) await enregistrerAuditServeur(req, 'numero_dossier_donne', { dossier_id: req.params.id, ancien_numero: dossierAvant.numero_dossier, nouveau_numero: resultat.numero_dossier, depuis: 'archiviste' });
+    }
+  }
+  if (veutNom) {
+    const nom = formaterNomPropre(corps.nom);
+    if (nom !== dossierAvant.nom) {
+      const liste = anciensNomsApresRenommage(dossierAvant, nom, (req.user && (req.user.email || req.user.id)) || null, new Date().toISOString());
+      const colonnes = liste ? { nom, anciens_noms: liste } : { nom };
+      let { data, error } = await supabase.from('dossiers').update(colonnes).eq('id', req.params.id).select();
+      if (error && error.code === '42703' && liste) ({ data, error } = await supabase.from('dossiers').update({ nom }).eq('id', req.params.id).select());
+      if (error) return res.status(500).json({ error: resultat.numero_dossier !== dossierAvant.numero_dossier ? `Le numéro a été changé, mais pas le nom : ${error.message}` : error.message });
+      if (!data || data.length === 0) return res.status(404).json({ error: "Dossier introuvable — le nom n'a pas été modifié." });
+      resultat.nom = nom;
+      await enregistrerAuditServeur(req, 'nom_patient_modifie', { dossier_id: req.params.id, ancien_nom: dossierAvant.nom, nouveau_nom: nom, depuis: 'archiviste' });
+    }
+  }
+  res.json({ success: true, dossier: resultat });
 });
 }; // @enveloppe
