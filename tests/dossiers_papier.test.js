@@ -39,11 +39,12 @@ function monter({ droits = ['dossier_numero_saisir'], mouvements = [], dossiers 
   const aPermission = async (_uid, cle) => droits.includes(cle);
   const lireToutesLesPages = async (fabrique) => { const r = await fabrique(); if (r.error) throw new Error(r.error.message); return r.data; };
   const enregistrerAuditServeur = async (_req, action, d) => { audit.push({ action, d }); };
-  new Function('app', 'supabase', 'aPermission', 'lireToutesLesPages', 'enregistrerAuditServeur', code)(app, supabase, aPermission, lireToutesLesPages, enregistrerAuditServeur);
+  const { estRejeu, heureDuPaiement } = require('../utils/heureServeur');
+  new Function('app', 'supabase', 'aPermission', 'lireToutesLesPages', 'enregistrerAuditServeur', 'estRejeu', 'heureDuPaiement', code)(app, supabase, aPermission, lireToutesLesPages, enregistrerAuditServeur, estRejeu, heureDuPaiement);
   return { routes, mouvements, audit };
 }
 const reponse = () => { const r = { code: 200 }; r.status = (c) => { r.code = c; return r; }; r.json = (b) => { r.corps = b; return r; }; return r; };
-const requete = (corps = {}, params = {}) => ({ user: { id: 'u1', email: 'archive@chf.com' }, body: corps, params });
+const requete = (corps = {}, params = {}, headers = {}) => ({ user: { id: 'u1', email: 'archive@chf.com' }, body: corps, params, headers });
 
 test('Entrée d\'un dossier : une ligne est écrite avec qui et quand (heure du serveur), l\'audit est posé', async () => {
   const { routes, mouvements, audit } = monter();
@@ -206,4 +207,18 @@ test('Suivi : refusé sans droit ; l\'archiviste n\'a pas besoin de lire les pai
   res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
   assert.strictEqual(res.code, 200);
   assert.ok(!JSON.stringify(res.corps).includes('"montant"'), 'aucun montant d\'argent dans la réponse');
+});
+
+test("Coche faite hors ligne puis rejouée (X-CHF-Rejeu) : l'heure réelle du geste est gardée, jamais dans le futur ; en direct, l'heure du serveur fait foi", async () => {
+  const geste = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+  const rejeu = monter(); const r1 = reponse();
+  await rejeu.routes['POST /api/dossiers-papier/mouvements'](requete({ dossier_id: 'd1', type: 'entree', local_id: 'h1', date: geste }, {}, { 'x-chf-rejeu': '1' }), r1);
+  assert.strictEqual(r1.code, 201);
+  assert.strictEqual(rejeu.mouvements[0].date, geste, "l'heure du geste est gardée au rejeu");
+  const futur = monter(); const r2 = reponse();
+  await futur.routes['POST /api/dossiers-papier/mouvements'](requete({ dossier_id: 'd1', type: 'entree', local_id: 'h2', date: new Date(Date.now() + 3600 * 1000).toISOString() }, {}, { 'x-chf-rejeu': '1' }), r2);
+  assert.ok(Date.parse(futur.mouvements[0].date) <= Date.now() + 1000, "un geste « dans le futur » est ramené à l'heure du serveur");
+  const direct = monter(); const r3 = reponse();
+  await direct.routes['POST /api/dossiers-papier/mouvements'](requete({ dossier_id: 'd1', type: 'entree', local_id: 'h3', date: geste }), r3);
+  assert.notStrictEqual(direct.mouvements[0].date, geste, "en direct, la date envoyée par l'appareil est ignorée");
 });
