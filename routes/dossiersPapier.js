@@ -11,6 +11,7 @@ const { construireSuivi, fenetreJourHaiti } = require('../utils/suiviDossiersPap
 const { formaterNomPropre } = require('../utils/dossiers');
 const { erreurNumeroDossier } = require('../utils/numeroDossier');
 const { anciensNomsApresRenommage } = require('../utils/naissance');
+const { estRejeu, heureDuPaiement } = require('../utils/heureServeur');
 
 module.exports = function monterDossiersPapier(app, { aPermission, enregistrerAuditServeur, lireParLotsDIds, lireToutesLesPages, supabase }) { // @enveloppe
 const tableDossiersPapierAbsente = (e) => /mouvements_dossier_papier/.test(String(e && e.message)) && /does not exist|schema cache|relation/.test(String(e && e.message));
@@ -84,9 +85,14 @@ app.post('/api/dossiers-papier/mouvements', async (req, res) => {
   const { data: dossier, error: erreurDossier } = await supabase.from('dossiers').select('id, nom').eq('id', dossierId).maybeSingle();
   if (erreurDossier) return res.status(500).json({ error: erreurDossier.message });
   if (!dossier) return res.status(404).json({ error: 'Dossier introuvable.' });
-  const { data, error } = await supabase.from('mouvements_dossier_papier').insert({
-    dossier_id: dossierId, type, note, par: req.user.email || req.user.id, par_uid: req.user.id, local_id,
-  }).select().single();
+  // 08/12 (Esdras : « rends-le possible hors ligne ») : une coche faite SANS internet est rejouée plus tard par l'app (en-tête X-CHF-Rejeu) avec l'heure réelle du geste (`date`).
+  // On la garde (jamais dans le futur, même règle que pour les paiements) ; en direct, l'heure du serveur fait toujours foi.
+  const ligneMouvement = { dossier_id: dossierId, type, note, par: req.user.email || req.user.id, par_uid: req.user.id, local_id };
+  if (estRejeu(req) && req.body.date) {
+    const h = heureDuPaiement({ dateClient: req.body.date, rejeu: true });
+    if (!(h.details && h.details.heure_inconnue)) ligneMouvement.date = h.date;
+  }
+  const { data, error } = await supabase.from('mouvements_dossier_papier').insert(ligneMouvement).select().single();
   if (error) {
     if (tableDossiersPapierAbsente(error)) return res.status(503).json({ error: MESSAGE_SQL_DOSSIERS_PAPIER });
     if (error.code === '23505' && local_id) return res.status(200).json({ success: true, deja_enregistre: true });
