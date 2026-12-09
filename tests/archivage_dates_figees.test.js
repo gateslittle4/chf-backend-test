@@ -67,40 +67,34 @@ test("changer les types du dossier ne touche que la visite EN COURS (dernière e
   assert.deepStrictEqual(m.mouvements.map(x => x.types), [['Enceinte'], ['Dossier dans un cartable']]);
 });
 
-test("une date passée ne s'annule pas : refus 409 pour l'archiviste ; la direction doit écrire un motif, la trace reste", async () => {
+test("une date passée s'annule seulement APRÈS confirmation (l'archiviste peut) ; sans confirmation : 409 ; la trace reste ; la visite en cours s'annule sans confirmation", async () => {
   const m = monter();
   await entrer(m, { local_id: 'c1' }); await entrer(m, { local_id: 'c2' });
   const passee = m.mouvements[0].id, courante = m.mouvements[1].id;
   const r1 = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/annuler'](requete({}, { id: passee }), r1);
-  assert.strictEqual(r1.code, 409); assert.strictEqual(r1.corps.code, 'DATE_PASSEE'); assert.strictEqual(m.mouvements[0].annule, false);
-  const direction = monter({ droits: ['dossier_numero_saisir', 'direction_voir'] });
-  await entrer(direction, { local_id: 'd1x' }); await entrer(direction, { local_id: 'd2x' });
-  const sansMotif = reponse(); await direction.routes['PATCH /api/dossiers-papier/mouvements/:id/annuler'](requete({}, { id: direction.mouvements[0].id }), sansMotif);
-  assert.strictEqual(sansMotif.code, 400); assert.strictEqual(sansMotif.corps.code, 'MOTIF_REQUIS');
-  const ok = reponse(); await direction.routes['PATCH /api/dossiers-papier/mouvements/:id/annuler'](requete({ motif: 'Coché par erreur le 28/11' }, { id: direction.mouvements[0].id }), ok);
-  assert.strictEqual(ok.code, 200); assert.strictEqual(direction.mouvements[0].annule, true);
-  assert.strictEqual(direction.audit.at(-1).d.motif, 'Coché par erreur le 28/11');
-  // la visite en cours (dernière entrée) reste annulable par l'archiviste
+  assert.strictEqual(r1.code, 409); assert.strictEqual(r1.corps.code, 'CONFIRMATION_REQUISE'); assert.strictEqual(m.mouvements[0].annule, false, 'rien n\'est annulé sans confirmation');
+  const ok = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/annuler'](requete({ confirme: true }, { id: passee }), ok);
+  assert.strictEqual(ok.code, 200); assert.strictEqual(m.mouvements[0].annule, true);
+  assert.strictEqual(m.audit.at(-1).d.date_passee_confirmee, true);
   const r2 = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/annuler'](requete({}, { id: courante }), r2);
-  assert.strictEqual(r2.code, 200);
+  assert.strictEqual(r2.code, 200, 'la visite en cours (dernière entrée) s\'annule comme avant');
 });
 
-test("corriger les types d'une entrée passée : direction seulement, avec un motif ; avant / après / motif dans le journal", async () => {
-  const m = monter({ droits: ['dossier_numero_saisir'] });
+test("corriger les types d'une entrée passée : l'archiviste le peut APRÈS confirmation, motif facultatif ; avant / après dans le journal ; sans droit : refus", async () => {
+  const m = monter();
   await entrer(m, { local_id: 'e1', types: ['Enceinte'] });
   const id = m.mouvements[0].id;
-  const refus = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], motif: 'erreur de saisie' }, { id }), refus);
-  assert.strictEqual(refus.code, 403);
-  const dir = monter({ droits: ['direction_voir'] });
-  await entrer(dir, { local_id: 'f1', types: ['Enceinte'] });
-  const id2 = dir.mouvements[0].id;
-  const sansMotif = reponse(); await dir.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'] }, { id: id2 }), sansMotif);
-  assert.strictEqual(sansMotif.code, 400);
-  const ok = reponse(); await dir.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], motif: 'Le patient venait bien d\'un partenaire' }, { id: id2 }), ok);
-  assert.strictEqual(ok.code, 200);
-  assert.deepStrictEqual(dir.mouvements[0].types, ['Partenaire']);
-  assert.deepStrictEqual([dir.audit.at(-1).action, dir.audit.at(-1).d.avant, dir.audit.at(-1).d.apres], ['entree_archive_corrigee', ['Enceinte'], ['Partenaire']]);
-  assert.match(dir.audit.at(-1).d.motif, /partenaire/);
+  const sansConfirmation = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'] }, { id }), sansConfirmation);
+  assert.strictEqual(sansConfirmation.code, 409); assert.strictEqual(sansConfirmation.corps.code, 'CONFIRMATION_REQUISE');
+  assert.deepStrictEqual(m.mouvements[0].types, ['Enceinte']);
+  const ok = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], confirme: true }, { id }), ok);
+  assert.strictEqual(ok.code, 200); assert.deepStrictEqual(m.mouvements[0].types, ['Partenaire']);
+  assert.deepStrictEqual([m.audit.at(-1).action, m.audit.at(-1).d.avant, m.audit.at(-1).d.apres], ['entree_archive_corrigee', ['Enceinte'], ['Partenaire']]);
+  const avecMotif = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Enceinte'], confirme: true, motif: 'Erreur de saisie' }, { id }), avecMotif);
+  assert.strictEqual(m.audit.at(-1).d.motif, 'Erreur de saisie');
+  const sans = monter({ droits: ['caisse_travailler'] }); await entrer(sans, { local_id: 'x' }).catch(() => {});
+  const r403 = reponse(); await sans.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['A'], confirme: true }, { id: 'm1' }), r403);
+  assert.strictEqual(r403.code, 403);
 });
 
 test("tant que le script SQL des dates figées n'est pas collé : l'entrée est quand même enregistrée (sans photo) ; la correction répond 503", async () => {
