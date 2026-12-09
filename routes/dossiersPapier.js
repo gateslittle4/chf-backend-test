@@ -16,6 +16,21 @@ const { estRejeu, heureDuPaiement } = require('../utils/heureServeur');
 module.exports = function monterDossiersPapier(app, { aPermission, enregistrerAuditServeur, lireParLotsDIds, lireToutesLesPages, supabase }) { // @enveloppe
 const tableDossiersPapierAbsente = (e) => /mouvements_dossier_papier/.test(String(e && e.message)) && /does not exist|schema cache|relation/.test(String(e && e.message));
 const peutSuivreLesDossiersPapier = async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || (await aPermission(uid, 'direction_voir'));
+// Colonnes lues sur les dossiers, de la plus complète à la plus simple : tant qu'un script SQL n'est pas collé, la colonne manque (42703) et on retombe sur la lecture d'avant.
+// Le résultat est gardé 60 s : une fois le script collé, la colonne est prise en compte dans la minute.
+const COLONNES_DOSSIERS = ['id, nom, numero_dossier, sexe, mere_dossier_id, types_archive', 'id, nom, numero_dossier, sexe, mere_dossier_id', 'id, nom, numero_dossier'];
+let colonnesGardees = { valeur: null, jusqua: 0 };
+async function colonnesDossiersLisibles() {
+  if (colonnesGardees.valeur && Date.now() < colonnesGardees.jusqua) return colonnesGardees.valeur;
+  let valeur = COLONNES_DOSSIERS[COLONNES_DOSSIERS.length - 1];
+  for (const colonnes of COLONNES_DOSSIERS) {
+    const r = await supabase.from('dossiers').select(colonnes).limit(1);
+    if (!r.error) { valeur = colonnes; break; }
+    if (r.error.code !== '42703') break;
+  }
+  colonnesGardees = { valeur, jusqua: Date.now() + 60000 };
+  return valeur;
+}
 const MESSAGE_SQL_DOSSIERS_PAPIER = "Le suivi des dossiers papier n'est pas encore activé : colle mouvements_dossier_papier.sql dans le SQL Editor de Supabase.";
 app.get('/api/dossiers-papier/mouvements', async (req, res) => {
   if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
@@ -40,9 +55,10 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
     let dossiers;
     if (recherche) {
       const motif = `%${q.replace(/[%_\\]/g, ' ')}%`;
+      const colonnes = await colonnesDossiersLisibles();
       const [parNom, parNumero] = await Promise.all([
-        supabase.from('dossiers').select('id, nom, numero_dossier').is('fusionne_dans', null).ilike('nom', motif).order('nom').limit(50),
-        supabase.from('dossiers').select('id, nom, numero_dossier').is('fusionne_dans', null).ilike('numero_dossier', motif).order('nom').limit(50),
+        supabase.from('dossiers').select(colonnes).is('fusionne_dans', null).ilike('nom', motif).order('nom').limit(50),
+        supabase.from('dossiers').select(colonnes).is('fusionne_dans', null).ilike('numero_dossier', motif).order('nom').limit(50),
       ]);
       if (parNom.error) throw parNom.error;
       if (parNumero.error) throw parNumero.error;
@@ -54,10 +70,11 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
       const idsEpisodes = [...new Set(duJour.map(p => p.episode_id).filter(Boolean))];
       const episodesDuJour = await lireParLotsDIds(idsEpisodes, lot => supabase.from('episodes').select('id, dossier_id').in('id', lot).order('id'));
       const idsDossiers = [...new Set(episodesDuJour.map(e => e.dossier_id).filter(Boolean))];
-      dossiers = await lireParLotsDIds(idsDossiers, lot => supabase.from('dossiers').select('id, nom, numero_dossier').in('id', lot).is('fusionne_dans', null).order('id'));
+      const colonnes = await colonnesDossiersLisibles();
+      dossiers = await lireParLotsDIds(idsDossiers, lot => supabase.from('dossiers').select(colonnes).in('id', lot).is('fusionne_dans', null).order('id'));
     }
     const idsDossiers = dossiers.map(d => d.id);
-    const episodes = await lireParLotsDIds(idsDossiers, lot => supabase.from('episodes').select('id, dossier_id').in('dossier_id', lot).is('supprime_le', null).order('id'));
+    const episodes = await lireParLotsDIds(idsDossiers, lot => supabase.from('episodes').select('id, dossier_id, type_patient').in('dossier_id', lot).is('supprime_le', null).order('id'));
     const paiements = await lireParLotsDIds(episodes.map(e => e.id), lot => supabase.from('paiements')
       .select('id, numero_paiement, episode_id, fiche_id, mode, date_paiement, annule, supprime_le').in('episode_id', lot).or('annule.eq.false,annule.is.null').is('supprime_le', null).order('date_paiement').order('id'));
     const fiches = await lireParLotsDIds([...new Set(paiements.map(p => p.fiche_id).filter(Boolean))], lot => supabase.from('fiches').select('id, breakdown').in('id', lot).order('id'));
@@ -164,5 +181,29 @@ app.patch('/api/dossiers-papier/dossiers/:id', async (req, res) => {
     }
   }
   res.json({ success: true, dossier: resultat });
+});
+// 09/12 : types d'un dossier (Enceinte, Partenaire, Dossier dans un cartable, Dossier néo, et ceux que la direction ajoute — liste « types_dossier_archive » du catalogue). Corps : { types: [noms] },
+// plusieurs types possibles à la fois. Le tableau complet est remplacé (un tableau vide = « aucun type », différent de « jamais choisi » = pré-remplissage automatique à l'écran).
+// Tant que sql/types_archive_dossiers.sql n'est pas collé : 503 avec la consigne.
+app.patch('/api/dossiers-papier/dossiers/:id/types', async (req, res) => {
+  if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  const brut = req.body && req.body.types;
+  if (!Array.isArray(brut) || brut.length > 30) return res.status(400).json({ error: 'types doit être une liste de 30 noms au plus.' });
+  const types = [];
+  for (const t of brut) {
+    if (typeof t !== 'string' || !t.trim() || t.trim().length > 60) return res.status(400).json({ error: 'Chaque type est un nom de 1 à 60 caractères.' });
+    if (!types.includes(t.trim())) types.push(t.trim());
+  }
+  const { data: avant, error: erreurLecture } = await supabase.from('dossiers').select('id, nom, types_archive').eq('id', req.params.id).maybeSingle();
+  if (erreurLecture) {
+    if (erreurLecture.code === '42703') return res.status(503).json({ error: "Les types de dossier ne sont pas encore activés : colle types_archive_dossiers.sql dans le SQL Editor de Supabase." });
+    return res.status(erreurLecture.code === '22P02' ? 404 : 500).json({ error: erreurLecture.message });
+  }
+  if (!avant) return res.status(404).json({ error: 'Dossier introuvable.' });
+  const { data, error } = await supabase.from('dossiers').update({ types_archive: types }).eq('id', req.params.id).select();
+  if (error) return res.status(error.code === '42703' ? 503 : 500).json({ error: error.message });
+  if (!data || data.length === 0) return res.status(404).json({ error: "Dossier introuvable — les types n'ont pas été modifiés." });
+  await enregistrerAuditServeur(req, 'types_dossier_archive_modifies', { dossier_id: req.params.id, nom: avant.nom || null, avant: Array.isArray(avant.types_archive) ? avant.types_archive : null, apres: types });
+  res.json({ success: true, types_archive: types });
 });
 }; // @enveloppe
