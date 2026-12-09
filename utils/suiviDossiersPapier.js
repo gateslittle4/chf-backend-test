@@ -34,6 +34,25 @@ function etatDossierPapier(mouvements, achats) {
   return { etat: sortie ? 'sorti' : 'dans_archive', entree, sortie };
 }
 
+// 09/12 (Esdras : « un dossier peut entrer plusieurs fois dans l'archive, à des dates différentes ») : l'HISTORIQUE des passages d'un dossier, du plus ancien au plus récent.
+// Un passage = une entrée (cochée par l'archiviste) et sa sortie : la sortie cochée à la main, ou le premier achat de médicament à la caisse, APRÈS cette entrée et AVANT l'entrée suivante.
+// Un passage sans sortie est « encore dans l'archive » (le dernier), ou jamais sorti avant la nouvelle entrée. Le DERNIER passage est exactement celui que décrit etatDossierPapier.
+function passagesDossierPapier(mouvements, achats) {
+  const valides = (mouvements || []).filter(m => m && !m.annule && Number.isFinite(temps(m.date))).sort((a, b) => temps(a.date) - temps(b.date));
+  const entrees = valides.filter(m => m.type === 'entree');
+  const achatsTries = (achats || []).filter(a => a && Number.isFinite(temps(a.date))).sort((a, b) => temps(a.date) - temps(b.date));
+  return entrees.map((e, i) => {
+    const te = temps(e.date);
+    const fin = i + 1 < entrees.length ? temps(entrees[i + 1].date) : Infinity;
+    const manuelle = valides.find(m => m.type === 'sortie' && temps(m.date) >= te && temps(m.date) < fin);
+    const achat = achatsTries.find(a => temps(a.date) > te && temps(a.date) < fin);
+    let sortie = null;
+    if (manuelle && (!achat || temps(manuelle.date) <= temps(achat.date))) sortie = { id: manuelle.id || null, date: manuelle.date, origine: 'manuel', par: manuelle.par || null, numero_paiement: null };
+    else if (achat) sortie = { id: null, date: achat.date, origine: 'automatique', par: null, numero_paiement: achat.numero_paiement == null ? null : achat.numero_paiement };
+    return { entree: { id: e.id || null, date: e.date, par: e.par || null }, sortie };
+  });
+}
+
 // Fenêtre [debut, fin[ (ISO, UTC) du jour d'HAÏTI « AAAA-MM-JJ » : minuit à minuit heure d'Haïti, heure d'été comprise (Intl, America/Port-au-Prince). null si le jour est illisible.
 const FUSEAU = 'America/Port-au-Prince';
 const formatParties = new Intl.DateTimeFormat('en-CA', { timeZone: FUSEAU, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -89,11 +108,11 @@ function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fe
       dossier_id: d.id, nom: d.nom || '', numero_dossier: d.numero_dossier || null, nb_transactions: transactions.length,
       derniere_transaction: Number.isFinite(derniere) ? new Date(derniere).toISOString() : null,
       sexe: d.sexe || null, types_archive: Array.isArray(d.types_archive) ? d.types_archive : null, est_partenaire: partenaires.has(d.id), est_neo: !!d.mere_dossier_id,
-      ...etatDossierPapier(n.mouvements, n.achats),
+      ...etatDossierPapier(n.mouvements, n.achats), passages: passagesDossierPapier(n.mouvements, n.achats),
     });
   }
   // Dernière transaction d'abord ; les dossiers sans transaction à la fin, par ordre alphabétique.
   return lignes.sort((a, b) => String(b.derniere_transaction || '').localeCompare(String(a.derniere_transaction || '')) || a.nom.localeCompare(b.nom, 'fr'));
 }
 
-module.exports = { MODES_SANS_ACHAT, estAchatMedicament, etatDossierPapier, fenetreJourHaiti, construireSuivi };
+module.exports = { MODES_SANS_ACHAT, estAchatMedicament, etatDossierPapier, passagesDossierPapier, fenetreJourHaiti, construireSuivi };
