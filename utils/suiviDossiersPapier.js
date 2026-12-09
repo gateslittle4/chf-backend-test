@@ -49,7 +49,7 @@ function passagesDossierPapier(mouvements, achats) {
     let sortie = null;
     if (manuelle && (!achat || temps(manuelle.date) <= temps(achat.date))) sortie = { id: manuelle.id || null, date: manuelle.date, origine: 'manuel', par: manuelle.par || null, numero_paiement: null };
     else if (achat) sortie = { id: null, date: achat.date, origine: 'automatique', par: null, numero_paiement: achat.numero_paiement == null ? null : achat.numero_paiement };
-    return { entree: { id: e.id || null, date: e.date, par: e.par || null }, sortie };
+    return { entree: { id: e.id || null, date: e.date, par: e.par || null, types: Array.isArray(e.types) ? e.types : null, nom: e.nom_dossier || null, numero: e.numero_dossier || null, partenaire: e.partenaire || null }, sortie };
   });
 }
 
@@ -85,6 +85,8 @@ function fenetreJourHaiti(jour) {
 //  - est_partenaire / est_neo : ce que le site sait déjà (un épisode de patient partenaire ; un nouveau-né lié à sa mère) — l'écran s'en sert pour PRÉ-REMPLIR, sans rien enregistrer.
 function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre, inclureSansTransaction = false }) {
   const partenaires = new Set((episodes || []).filter(e => e && e.type_patient === 'partenaire').map(e => e.dossier_id));
+  const partenaireConnu = new Map(); // dossier_id → nom du partenaire d'un de ses épisodes (sert à PRÉ-REMPLIR la liste, rien n'est enregistré)
+  for (const e of episodes || []) { if (e && e.type_patient === 'partenaire' && e.ong_partenaire && !partenaireConnu.has(e.dossier_id)) partenaireConnu.set(e.dossier_id, e.ong_partenaire); }
   const dossierDeEpisode = new Map((episodes || []).map(e => [e.id, e.dossier_id]));
   const ficheParId = new Map((fiches || []).map(f => [f.id, f]));
   const parDossier = new Map();
@@ -107,7 +109,7 @@ function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fe
     lignes.push({
       dossier_id: d.id, nom: d.nom || '', numero_dossier: d.numero_dossier || null, nb_transactions: transactions.length,
       derniere_transaction: Number.isFinite(derniere) ? new Date(derniere).toISOString() : null,
-      sexe: d.sexe || null, types_archive: Array.isArray(d.types_archive) ? d.types_archive : null, est_partenaire: partenaires.has(d.id), est_neo: !!d.mere_dossier_id,
+      sexe: d.sexe || null, types_archive: Array.isArray(d.types_archive) ? d.types_archive : null, est_partenaire: partenaires.has(d.id), partenaire: d.partenaire_archive || null, partenaire_auto: partenaireConnu.get(d.id) || null, est_neo: !!d.mere_dossier_id,
       ...etatDossierPapier(n.mouvements, n.achats), passages: passagesDossierPapier(n.mouvements, n.achats),
     });
   }

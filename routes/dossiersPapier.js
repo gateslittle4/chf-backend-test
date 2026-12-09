@@ -12,13 +12,14 @@ const { formaterNomPropre } = require('../utils/dossiers');
 const { erreurNumeroDossier } = require('../utils/numeroDossier');
 const { anciensNomsApresRenommage } = require('../utils/naissance');
 const { estRejeu, heureDuPaiement } = require('../utils/heureServeur');
+const { typesValides, partenaireValide } = require('../utils/validationsArchivage');
 
 module.exports = function monterDossiersPapier(app, { aPermission, enregistrerAuditServeur, lireParLotsDIds, lireToutesLesPages, supabase }) { // @enveloppe
 const tableDossiersPapierAbsente = (e) => /mouvements_dossier_papier/.test(String(e && e.message)) && /does not exist|schema cache|relation/.test(String(e && e.message));
 const peutSuivreLesDossiersPapier = async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || (await aPermission(uid, 'direction_voir'));
 // Colonnes lues sur les dossiers, de la plus complète à la plus simple : tant qu'un script SQL n'est pas collé, la colonne manque (42703) et on retombe sur la lecture d'avant.
 // Le résultat est gardé 60 s : une fois le script collé, la colonne est prise en compte dans la minute.
-const COLONNES_DOSSIERS = ['id, nom, numero_dossier, sexe, mere_dossier_id, types_archive', 'id, nom, numero_dossier, sexe, mere_dossier_id', 'id, nom, numero_dossier'];
+const COLONNES_DOSSIERS = ['id, nom, numero_dossier, sexe, mere_dossier_id, types_archive, partenaire_archive', 'id, nom, numero_dossier, sexe, mere_dossier_id, types_archive', 'id, nom, numero_dossier, sexe, mere_dossier_id', 'id, nom, numero_dossier'];
 let colonnesGardees = { valeur: null, jusqua: 0 };
 async function colonnesDossiersLisibles() {
   if (colonnesGardees.valeur && Date.now() < colonnesGardees.jusqua) return colonnesGardees.valeur;
@@ -74,7 +75,7 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
       dossiers = await lireParLotsDIds(idsDossiers, lot => supabase.from('dossiers').select(colonnes).in('id', lot).is('fusionne_dans', null).order('id'));
     }
     const idsDossiers = dossiers.map(d => d.id);
-    const episodes = await lireParLotsDIds(idsDossiers, lot => supabase.from('episodes').select('id, dossier_id, type_patient').in('dossier_id', lot).is('supprime_le', null).order('id'));
+    const episodes = await lireParLotsDIds(idsDossiers, lot => supabase.from('episodes').select('id, dossier_id, type_patient, ong_partenaire').in('dossier_id', lot).is('supprime_le', null).order('id'));
     const paiements = await lireParLotsDIds(episodes.map(e => e.id), lot => supabase.from('paiements')
       .select('id, numero_paiement, episode_id, fiche_id, mode, date_paiement, annule, supprime_le').in('episode_id', lot).or('annule.eq.false,annule.is.null').is('supprime_le', null).order('date_paiement').order('id'));
     const fiches = await lireParLotsDIds([...new Set(paiements.map(p => p.fiche_id).filter(Boolean))], lot => supabase.from('fiches').select('id, breakdown').in('id', lot).order('id'));
@@ -99,7 +100,7 @@ app.post('/api/dossiers-papier/mouvements', async (req, res) => {
     if (erreurLecture && tableDossiersPapierAbsente(erreurLecture)) return res.status(503).json({ error: MESSAGE_SQL_DOSSIERS_PAPIER });
     if (deja) return res.status(200).json({ success: true, mouvement: deja, deja_enregistre: true }); // rejeu : déjà enregistré
   }
-  const { data: dossier, error: erreurDossier } = await supabase.from('dossiers').select('id, nom').eq('id', dossierId).maybeSingle();
+  const { data: dossier, error: erreurDossier } = await supabase.from('dossiers').select('*').eq('id', dossierId).maybeSingle();
   if (erreurDossier) return res.status(500).json({ error: erreurDossier.message });
   if (!dossier) return res.status(404).json({ error: 'Dossier introuvable.' });
   // 08/12 (Esdras : « rends-le possible hors ligne ») : une coche faite SANS internet est rejouée plus tard par l'app (en-tête X-CHF-Rejeu) avec l'heure réelle du geste (`date`).
@@ -109,7 +110,17 @@ app.post('/api/dossiers-papier/mouvements', async (req, res) => {
     const h = heureDuPaiement({ dateClient: req.body.date, rejeu: true });
     if (!(h.details && h.details.heure_inconnue)) ligneMouvement.date = h.date;
   }
-  const { data, error } = await supabase.from('mouvements_dossier_papier').insert(ligneMouvement).select().single();
+  // 09/12 (Esdras : « chaque date est propre et garde ce qui a été écrit pour elle : la situation de la personne peut évoluer ») : chaque ENTRÉE garde la photo du dossier à cette date — ses types,
+  // son nom et son numéro d'alors. Elle ne bouge plus quand le dossier change ensuite (le nom, le numéro et les types actuels se modifient sur le dossier, jamais sur les dates passées).
+  let photoEntree = {};
+  if (type === 'entree') {
+    const typesRecus = typesValides(req.body.types);
+    const partenaireRecu = partenaireValide(req.body.partenaire);
+    photoEntree = { types: typesRecus || (Array.isArray(dossier.types_archive) ? dossier.types_archive : null), nom_dossier: dossier.nom || null, numero_dossier: dossier.numero_dossier || null,
+      partenaire: partenaireRecu === undefined ? (dossier.partenaire_archive || null) : (partenaireRecu || null) };
+  }
+  let { data, error } = await supabase.from('mouvements_dossier_papier').insert({ ...ligneMouvement, ...photoEntree }).select().single();
+  if (error && error.code === '42703' && type === 'entree') ({ data, error } = await supabase.from('mouvements_dossier_papier').insert(ligneMouvement).select().single()); // script SQL des dates figées pas encore collé : l'entrée est quand même enregistrée
   if (error) {
     if (tableDossiersPapierAbsente(error)) return res.status(503).json({ error: MESSAGE_SQL_DOSSIERS_PAPIER });
     if (error.code === '23505' && local_id) return res.status(200).json({ success: true, deja_enregistre: true });
@@ -120,12 +131,27 @@ app.post('/api/dossiers-papier/mouvements', async (req, res) => {
 });
 app.patch('/api/dossiers-papier/mouvements/:id/annuler', async (req, res) => {
   if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  // 09/12 : un mouvement d'une date PASSÉE (suivi d'une entrée plus récente) ne s'annule pas « facilement » : seule la direction, avec un motif écrit, et la trace reste dans le journal.
+  const motifAnnulation = typeof (req.body && req.body.motif) === 'string' ? req.body.motif.trim() : '';
+  {
+    const { data: cible, error: erreurCible } = await supabase.from('mouvements_dossier_papier').select('*').eq('id', req.params.id).maybeSingle();
+    if (erreurCible) return res.status(tableDossiersPapierAbsente(erreurCible) ? 503 : 500).json({ error: erreurCible.message });
+    if (cible && cible.annule !== true) {
+      const { data: entrees, error: erreurEntrees } = await supabase.from('mouvements_dossier_papier').select('id, date, type, annule').eq('dossier_id', cible.dossier_id).eq('type', 'entree');
+      if (erreurEntrees) return res.status(500).json({ error: erreurEntrees.message });
+      const passe = (entrees || []).some(e => e && e.annule !== true && e.id !== cible.id && Date.parse(e.date) > Date.parse(cible.date));
+      if (passe) {
+        if (!(await aPermission(req.user.id, 'direction_voir'))) return res.status(409).json({ error: "Une entrée plus récente existe : une date passée ne se modifie pas. La direction peut la corriger.", code: 'DATE_PASSEE' });
+        if (motifAnnulation.length < 3) return res.status(400).json({ error: "Écris le motif (3 caractères au moins) : tu annules un mouvement d'une date passée.", code: 'MOTIF_REQUIS' });
+      }
+    }
+  }
   const { data, error } = await supabase.from('mouvements_dossier_papier')
     .update({ annule: true, annule_par: req.user.email || req.user.id, annule_par_uid: req.user.id, annule_le: new Date().toISOString() })
     .eq('id', req.params.id).eq('annule', false).select().maybeSingle();
   if (error) return res.status(tableDossiersPapierAbsente(error) ? 503 : 500).json({ error: error.message });
   if (!data) return res.status(404).json({ error: 'Mouvement introuvable, ou déjà annulé.' });
-  await enregistrerAuditServeur(req, 'dossier_papier_annule', { dossier_id: data.dossier_id, type: data.type, mouvement_id: data.id });
+  await enregistrerAuditServeur(req, 'dossier_papier_annule', { dossier_id: data.dossier_id, type: data.type, mouvement_id: data.id, ...(motifAnnulation ? { motif: motifAnnulation } : {}) });
   res.json({ success: true, mouvement: data });
 });
 // 08/12 : corriger le numéro et/ou le nom d'un dossier depuis l'onglet Archiviste. Corps : { numero_dossier?, nom? } (au moins un). Le numéro passe par la même fonction Postgres que
@@ -194,16 +220,44 @@ app.patch('/api/dossiers-papier/dossiers/:id/types', async (req, res) => {
     if (typeof t !== 'string' || !t.trim() || t.trim().length > 60) return res.status(400).json({ error: 'Chaque type est un nom de 1 à 60 caractères.' });
     if (!types.includes(t.trim())) types.push(t.trim());
   }
+  // 09/12 (Esdras : « pour partenaire, une petite liste de tous les partenaires existants pour choisir ») : le partenaire choisi se garde avec les types (partenaire absent du corps = inchangé ; null = aucun).
+  const partenaire = partenaireValide(req.body && req.body.partenaire);
+  if (partenaire === false) return res.status(400).json({ error: 'Le partenaire est un nom de 1 à 100 caractères.' });
   const { data: avant, error: erreurLecture } = await supabase.from('dossiers').select('id, nom, types_archive').eq('id', req.params.id).maybeSingle();
   if (erreurLecture) {
     if (erreurLecture.code === '42703') return res.status(503).json({ error: "Les types de dossier ne sont pas encore activés : colle types_archive_dossiers.sql dans le SQL Editor de Supabase." });
     return res.status(erreurLecture.code === '22P02' ? 404 : 500).json({ error: erreurLecture.message });
   }
   if (!avant) return res.status(404).json({ error: 'Dossier introuvable.' });
-  const { data, error } = await supabase.from('dossiers').update({ types_archive: types }).eq('id', req.params.id).select();
+  let { data, error } = await supabase.from('dossiers').update(partenaire === undefined ? { types_archive: types } : { types_archive: types, partenaire_archive: partenaire }).eq('id', req.params.id).select();
+  if (error && error.code === '42703' && partenaire !== undefined) ({ data, error } = await supabase.from('dossiers').update({ types_archive: types }).eq('id', req.params.id).select()); // colonne du partenaire pas encore créée : les types sont quand même gardés
   if (error) return res.status(error.code === '42703' ? 503 : 500).json({ error: error.message });
   if (!data || data.length === 0) return res.status(404).json({ error: "Dossier introuvable — les types n'ont pas été modifiés." });
-  await enregistrerAuditServeur(req, 'types_dossier_archive_modifies', { dossier_id: req.params.id, nom: avant.nom || null, avant: Array.isArray(avant.types_archive) ? avant.types_archive : null, apres: types });
-  res.json({ success: true, types_archive: types });
+  // La visite EN COURS (dernière entrée) garde les mêmes types ; les entrées plus anciennes ne bougent jamais (leur photo reste celle du jour).
+  try {
+    const { data: entrees } = await supabase.from('mouvements_dossier_papier').select('id, date, annule').eq('dossier_id', req.params.id).eq('type', 'entree');
+    const derniere = (entrees || []).filter(e => e && e.annule !== true).sort((a, b) => Date.parse(b.date) - Date.parse(a.date))[0];
+    if (derniere) await supabase.from('mouvements_dossier_papier').update(partenaire === undefined ? { types } : { types, partenaire }).eq('id', derniere.id).select();
+  } catch (_) { /* colonne des dates figées pas encore créée : les types du dossier sont quand même enregistrés */ }
+  await enregistrerAuditServeur(req, 'types_dossier_archive_modifies', { dossier_id: req.params.id, nom: avant.nom || null, avant: Array.isArray(avant.types_archive) ? avant.types_archive : null, apres: types, ...(partenaire !== undefined ? { partenaire } : {}) });
+  res.json({ success: true, types_archive: types, ...(partenaire !== undefined ? { partenaire_archive: partenaire } : {}) });
+});
+// 09/12 : corriger les types d'une entrée DÉJÀ PASSÉE — réservé à la direction, avec un motif écrit ; l'ancienne valeur et le motif restent dans le journal d'audit.
+app.patch('/api/dossiers-papier/mouvements/:id/corriger', async (req, res) => {
+  if (!(await aPermission(req.user.id, 'direction_voir'))) return res.status(403).json({ error: "Seule la direction peut corriger une date passée (permission 'direction_voir').", code: 'DIRECTION_REQUISE' });
+  const types = typesValides(req.body && req.body.types);
+  if (!types) return res.status(400).json({ error: 'types doit être une liste de 30 noms au plus (1 à 60 caractères chacun).' });
+  const partenaireCorrige = partenaireValide(req.body.partenaire);
+  if (partenaireCorrige === false) return res.status(400).json({ error: 'Le partenaire est un nom de 1 à 100 caractères.' });
+  const motif = typeof req.body.motif === 'string' ? req.body.motif.trim() : '';
+  if (motif.length < 3) return res.status(400).json({ error: "Écris le motif de la correction (3 caractères au moins).", code: 'MOTIF_REQUIS' });
+  const { data: avant, error: erreurLecture } = await supabase.from('mouvements_dossier_papier').select('*').eq('id', req.params.id).maybeSingle();
+  if (erreurLecture) return res.status(tableDossiersPapierAbsente(erreurLecture) ? 503 : 500).json({ error: erreurLecture.message });
+  if (!avant || avant.annule === true || avant.type !== 'entree') return res.status(404).json({ error: 'Entrée introuvable, ou annulée.' });
+  const { data, error } = await supabase.from('mouvements_dossier_papier').update(partenaireCorrige === undefined ? { types } : { types, partenaire: partenaireCorrige }).eq('id', req.params.id).select();
+  if (error) return res.status(error.code === '42703' ? 503 : 500).json({ error: error.code === '42703' ? "Les dates figées ne sont pas encore activées : colle dates_archive_figees.sql dans le SQL Editor de Supabase." : error.message });
+  if (!data || data.length === 0) return res.status(404).json({ error: "Entrée introuvable — rien n'a été modifié." });
+  await enregistrerAuditServeur(req, 'entree_archive_corrigee', { dossier_id: avant.dossier_id, mouvement_id: avant.id, date: avant.date, avant: Array.isArray(avant.types) ? avant.types : null, apres: types, ...(partenaireCorrige !== undefined ? { partenaire_avant: avant.partenaire || null, partenaire_apres: partenaireCorrige } : {}), motif });
+  res.json({ success: true, types });
 });
 }; // @enveloppe

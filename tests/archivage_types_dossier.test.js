@@ -5,7 +5,7 @@ const source = require('./serveurSource').lireServeur();
 const { construireSuivi } = require('../utils/suiviDossiersPapier');
 
 const debut = source.indexOf("app.patch('/api/dossiers-papier/dossiers/:id/types'");
-const marqueFin = "res.json({ success: true, types_archive: types });\n});";
+const marqueFin = "res.json({ success: true, types_archive: types, ...(partenaire !== undefined ? { partenaire_archive: partenaire } : {}) });\n});";
 const fin = source.indexOf(marqueFin, debut) + marqueFin.length;
 assert.ok(debut > 0 && fin > debut + marqueFin.length, 'route introuvable dans le serveur');
 const code = source.slice(debut, fin);
@@ -25,7 +25,7 @@ function monter({ droits = ['dossier_numero_saisir'], colonneAbsente = false } =
   } };
   const aPermission = async (_u, cle) => droits.includes(cle);
   const enregistrerAuditServeur = async (_r, action, d) => { audit.push({ action, d }); };
-  new Function('app', 'supabase', 'peutSuivreLesDossiersPapier', 'enregistrerAuditServeur', code)(app, supabase, async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || (await aPermission(uid, 'direction_voir')), enregistrerAuditServeur);
+  new Function('app', 'supabase', 'peutSuivreLesDossiersPapier', 'enregistrerAuditServeur', 'partenaireValide', code)(app, supabase, async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || (await aPermission(uid, 'direction_voir')), enregistrerAuditServeur, require('../utils/validationsArchivage').partenaireValide);
   return { route: routes['PATCH /api/dossiers-papier/dossiers/:id/types'], dossiers, audit };
 }
 const reponse = () => { const r = { code: 200 }; r.status = (c) => { r.code = c; return r; }; r.json = (b) => { r.corps = b; return r; }; return r; };
