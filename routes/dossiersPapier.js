@@ -131,8 +131,10 @@ app.post('/api/dossiers-papier/mouvements', async (req, res) => {
 });
 app.patch('/api/dossiers-papier/mouvements/:id/annuler', async (req, res) => {
   if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
-  // 09/12 : un mouvement d'une date PASSÉE (suivi d'une entrée plus récente) ne s'annule pas « facilement » : seule la direction, avec un motif écrit, et la trace reste dans le journal.
+  // 09/12 : un mouvement d'une date PASSÉE (suivi d'une entrée plus récente) ne s'annule pas par un simple clic : l'archiviste peut le faire, mais APRÈS confirmation (confirme: true) ;
+  // le motif est facultatif, et la trace reste dans le journal.
   const motifAnnulation = typeof (req.body && req.body.motif) === 'string' ? req.body.motif.trim() : '';
+  const confirmeDatePassee = !!(req.body && req.body.confirme === true);
   {
     const { data: cible, error: erreurCible } = await supabase.from('mouvements_dossier_papier').select('*').eq('id', req.params.id).maybeSingle();
     if (erreurCible) return res.status(tableDossiersPapierAbsente(erreurCible) ? 503 : 500).json({ error: erreurCible.message });
@@ -140,10 +142,7 @@ app.patch('/api/dossiers-papier/mouvements/:id/annuler', async (req, res) => {
       const { data: entrees, error: erreurEntrees } = await supabase.from('mouvements_dossier_papier').select('id, date, type, annule').eq('dossier_id', cible.dossier_id).eq('type', 'entree');
       if (erreurEntrees) return res.status(500).json({ error: erreurEntrees.message });
       const passe = (entrees || []).some(e => e && e.annule !== true && e.id !== cible.id && Date.parse(e.date) > Date.parse(cible.date));
-      if (passe) {
-        if (!(await aPermission(req.user.id, 'direction_voir'))) return res.status(409).json({ error: "Une entrée plus récente existe : une date passée ne se modifie pas. La direction peut la corriger.", code: 'DATE_PASSEE' });
-        if (motifAnnulation.length < 3) return res.status(400).json({ error: "Écris le motif (3 caractères au moins) : tu annules un mouvement d'une date passée.", code: 'MOTIF_REQUIS' });
-      }
+      if (passe && !confirmeDatePassee) return res.status(409).json({ error: "Une entrée plus récente existe : c'est une date passée. Confirme pour la modifier.", code: 'CONFIRMATION_REQUISE' });
     }
   }
   const { data, error } = await supabase.from('mouvements_dossier_papier')
@@ -151,7 +150,7 @@ app.patch('/api/dossiers-papier/mouvements/:id/annuler', async (req, res) => {
     .eq('id', req.params.id).eq('annule', false).select().maybeSingle();
   if (error) return res.status(tableDossiersPapierAbsente(error) ? 503 : 500).json({ error: error.message });
   if (!data) return res.status(404).json({ error: 'Mouvement introuvable, ou déjà annulé.' });
-  await enregistrerAuditServeur(req, 'dossier_papier_annule', { dossier_id: data.dossier_id, type: data.type, mouvement_id: data.id, ...(motifAnnulation ? { motif: motifAnnulation } : {}) });
+  await enregistrerAuditServeur(req, 'dossier_papier_annule', { dossier_id: data.dossier_id, type: data.type, mouvement_id: data.id, ...(confirmeDatePassee ? { date_passee_confirmee: true } : {}), ...(motifAnnulation ? { motif: motifAnnulation } : {}) });
   res.json({ success: true, mouvement: data });
 });
 // 08/12 : corriger le numéro et/ou le nom d'un dossier depuis l'onglet Archiviste. Corps : { numero_dossier?, nom? } (au moins un). Le numéro passe par la même fonction Postgres que
@@ -242,22 +241,22 @@ app.patch('/api/dossiers-papier/dossiers/:id/types', async (req, res) => {
   await enregistrerAuditServeur(req, 'types_dossier_archive_modifies', { dossier_id: req.params.id, nom: avant.nom || null, avant: Array.isArray(avant.types_archive) ? avant.types_archive : null, apres: types, ...(partenaire !== undefined ? { partenaire } : {}) });
   res.json({ success: true, types_archive: types, ...(partenaire !== undefined ? { partenaire_archive: partenaire } : {}) });
 });
-// 09/12 : corriger les types d'une entrée DÉJÀ PASSÉE — réservé à la direction, avec un motif écrit ; l'ancienne valeur et le motif restent dans le journal d'audit.
+// 09/12 : corriger les types / le partenaire d'une entrée DÉJÀ PASSÉE — l'archiviste le peut, après confirmation (confirme: true) ; le motif est facultatif ; l'ancienne valeur reste dans le journal d'audit.
 app.patch('/api/dossiers-papier/mouvements/:id/corriger', async (req, res) => {
-  if (!(await aPermission(req.user.id, 'direction_voir'))) return res.status(403).json({ error: "Seule la direction peut corriger une date passée (permission 'direction_voir').", code: 'DIRECTION_REQUISE' });
+  if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  if (!req.body || req.body.confirme !== true) return res.status(409).json({ error: "C'est une date passée : confirme pour la corriger.", code: 'CONFIRMATION_REQUISE' });
   const types = typesValides(req.body && req.body.types);
   if (!types) return res.status(400).json({ error: 'types doit être une liste de 30 noms au plus (1 à 60 caractères chacun).' });
   const partenaireCorrige = partenaireValide(req.body.partenaire);
   if (partenaireCorrige === false) return res.status(400).json({ error: 'Le partenaire est un nom de 1 à 100 caractères.' });
   const motif = typeof req.body.motif === 'string' ? req.body.motif.trim() : '';
-  if (motif.length < 3) return res.status(400).json({ error: "Écris le motif de la correction (3 caractères au moins).", code: 'MOTIF_REQUIS' });
   const { data: avant, error: erreurLecture } = await supabase.from('mouvements_dossier_papier').select('*').eq('id', req.params.id).maybeSingle();
   if (erreurLecture) return res.status(tableDossiersPapierAbsente(erreurLecture) ? 503 : 500).json({ error: erreurLecture.message });
   if (!avant || avant.annule === true || avant.type !== 'entree') return res.status(404).json({ error: 'Entrée introuvable, ou annulée.' });
   const { data, error } = await supabase.from('mouvements_dossier_papier').update(partenaireCorrige === undefined ? { types } : { types, partenaire: partenaireCorrige }).eq('id', req.params.id).select();
   if (error) return res.status(error.code === '42703' ? 503 : 500).json({ error: error.code === '42703' ? "Les dates figées ne sont pas encore activées : colle dates_archive_figees.sql dans le SQL Editor de Supabase." : error.message });
   if (!data || data.length === 0) return res.status(404).json({ error: "Entrée introuvable — rien n'a été modifié." });
-  await enregistrerAuditServeur(req, 'entree_archive_corrigee', { dossier_id: avant.dossier_id, mouvement_id: avant.id, date: avant.date, avant: Array.isArray(avant.types) ? avant.types : null, apres: types, ...(partenaireCorrige !== undefined ? { partenaire_avant: avant.partenaire || null, partenaire_apres: partenaireCorrige } : {}), motif });
+  await enregistrerAuditServeur(req, 'entree_archive_corrigee', { dossier_id: avant.dossier_id, mouvement_id: avant.id, date: avant.date, avant: Array.isArray(avant.types) ? avant.types : null, apres: types, ...(partenaireCorrige !== undefined ? { partenaire_avant: avant.partenaire || null, partenaire_apres: partenaireCorrige } : {}), ...(motif ? { motif } : {}), confirme: true });
   res.json({ success: true, types });
 });
 }; // @enveloppe
