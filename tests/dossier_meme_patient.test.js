@@ -255,7 +255,7 @@ test("server.js : la réunion n'a lieu qu'à la CRÉATION, après le contrôle d
   assert.doesNotMatch(put, /memePatient|dejaEnregistre/, "changer le numéro d'un dossier vers un numéro déjà pris reste un conflit : jamais de réunion silencieuse");
 });
 
-test("POST /api/dossiers : sexe (M ou F) et date de naissance sont OBLIGATOIRES à la création (400, rien créé) ; un sexe invalide est refusé — le numéro, lui, ne l'est plus (16/10)", async () => {
+test("POST /api/dossiers : le sexe (M ou F) est OBLIGATOIRE à la création (400, rien créé) ; une date de naissance fournie doit être valide — mais elle n'est PLUS obligatoire (09/12, Esdras : « l'âge n'est plus obligatoire »)", async () => {
   const { appeler, supabase } = routeCreationDossier();
   const f = await appeler({ numero_dossier: '1', nom: 'Marie Joseph', sexe: 'F', date_naissance: '1990-05-17', local_id: 'l-1' });
   assert.strictEqual(f.code, 201);
@@ -265,7 +265,7 @@ test("POST /api/dossiers : sexe (M ou F) et date de naissance sont OBLIGATOIRES 
   const base = { numero_dossier: '9', nom: 'Incomplet', local_id: 'l-9' };
   const refus = [
     [{ sexe: '' }, /sexe est obligatoire/], [{ sexe: null }, /sexe est obligatoire/], [{ sexe: 'X' }, /sexe est obligatoire/], [{ sexe: 'f' }, /sexe est obligatoire/], [{ sexe: 1 }, /sexe est obligatoire/],
-    [{ date_naissance: '' }, /date de naissance est obligatoire/], [{ date_naissance: null }, /date de naissance est obligatoire/],
+    
     [{ date_naissance: '31/02/1990' }, /pas valide/], [{ date_naissance: '1990-02-31' }, /pas valide/], [{ date_naissance: '1850-01-01' }, /pas valide/], [{ date_naissance: '2999-01-01' }, /pas valide/],
   ];
   for (const [champs, motif] of refus) {
@@ -275,6 +275,23 @@ test("POST /api/dossiers : sexe (M ou F) et date de naissance sont OBLIGATOIRES 
     assert.strictEqual(r.corps.code, 'IDENTITE_INCOMPLETE');
   }
   assert.strictEqual(supabase.dossiers.length, 2, 'aucun dossier créé par une identité incomplète');
+});
+
+test("POST /api/dossiers : sans date de naissance ni âge, le dossier est créé (09/12) ; une date fournie reste contrôlée", async () => {
+  const { appeler, supabase } = routeCreationDossier();
+  for (const [i, champs] of [{ date_naissance: undefined }, { date_naissance: '' }, { date_naissance: null }].entries()) {
+    const r = await appeler({ numero_dossier: String(50 + i), nom: `Sans Age ${i}`, sexe: 'F', local_id: `sa-${i}`, ...champs });
+    assert.strictEqual(r.code, 201, JSON.stringify(champs));
+  }
+  assert.strictEqual(supabase.dossiers.length, 3);
+  assert.ok(supabase.dossiers.every(d => !d.date_naissance), 'aucune date inventée');
+  const faux = await appeler({ numero_dossier: '60', nom: 'Date Fausse', sexe: 'F', date_naissance: '1990-02-31', local_id: 'sa-9' });
+  assert.strictEqual(faux.code, 400); assert.match(faux.corps.error, /pas valide/);
+});
+
+test("POST /api/dossiers : le réglage « Âge obligatoire » (ageObligatoireNouveauDossier) rétablit l'ancienne règle", () => {
+  const src = require('./serveurSource').lireServeur();
+  assert.match(src, /ageObligatoire: await \(async \(\) => \{ try \{ const \{ data: reglage \} = await supabase\.from\('catalog'\)\.select\('items'\)\.eq\('type', 'parametres'\)[\s\S]{0,200}ageObligatoireNouveauDossier === true/);
 });
 
 test("POST /api/dossiers : le rejeu d'un dossier DÉJÀ créé (même local_id) est renvoyé tel quel, même s'il avait été créé avant la règle", async () => {

@@ -37,10 +37,12 @@ function formaterNomPropre(chaine) {
 // de naissance sont obligatoires. 16/10 : le NUMÉRO ne l'est plus — c'est la caisse qui le donne après le paiement (voir utils/numeroDossier.js), le dossier reste « en attente » d'ici là — vérifié ICI, pas seulement à l'écran : un ancien écran resté ouvert,
 // un appel direct ou une file d'attente hors ligne ne doivent pas pouvoir contourner la règle. Une date ESTIMÉE (âge approximatif) reste une date valide.
 // Renvoie un message d'erreur en français, ou null si tout est en règle.
-function erreurIdentiteDossier({ sexe, date_naissance } = {}, maintenantMs = Date.now()) {
+// 09/12 (Esdras : « fais que l'âge ne soit plus obligatoire ») : la date de naissance (ou l'âge) n'est plus exigée par défaut ; si elle est donnée, elle doit être valide. Réglage Paramètres « Âge obligatoire
+// à la création d'un dossier » (options.ageObligatoire) pour la rendre de nouveau obligatoire. Le sexe reste obligatoire.
+function erreurIdentiteDossier({ sexe, date_naissance } = {}, maintenantMs = Date.now(), { ageObligatoire = false } = {}) {
   if (sexe !== 'M' && sexe !== 'F') return "Le sexe est obligatoire (M ou F).";
   const d = String(date_naissance || '');
-  if (!d) return "La date de naissance est obligatoire (ou un âge approximatif, converti en date estimée).";
+  if (!d) return ageObligatoire ? "La date de naissance est obligatoire (ou un âge approximatif, converti en date estimée)." : null;
   const date = /^\d{4}-\d{2}-\d{2}/.test(d) ? new Date(`${d.slice(0, 10)}T12:00:00Z`) : null;
   if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== d.slice(0, 10)) return "La date de naissance n'est pas valide (format AAAA-MM-JJ).";
   if (date.getUTCFullYear() < 1900 || date.getTime() > maintenantMs + 2 * 86400000) return "La date de naissance n'est pas valide (pas dans le futur, après 1900).";
