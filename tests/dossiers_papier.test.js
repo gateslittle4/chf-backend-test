@@ -40,7 +40,8 @@ function monter({ droits = ['dossier_numero_saisir'], mouvements = [], dossiers 
   const lireToutesLesPages = async (fabrique) => { const r = await fabrique(); if (r.error) throw new Error(r.error.message); return r.data; };
   const enregistrerAuditServeur = async (_req, action, d) => { audit.push({ action, d }); };
   const { estRejeu, heureDuPaiement } = require('../utils/heureServeur');
-  new Function('app', 'supabase', 'aPermission', 'lireToutesLesPages', 'enregistrerAuditServeur', 'estRejeu', 'heureDuPaiement', code)(app, supabase, aPermission, lireToutesLesPages, enregistrerAuditServeur, estRejeu, heureDuPaiement);
+  const { typesValides, partenaireValide } = require('../utils/validationsArchivage');
+  new Function('app', 'supabase', 'aPermission', 'lireToutesLesPages', 'enregistrerAuditServeur', 'estRejeu', 'heureDuPaiement', 'typesValides', 'partenaireValide', code)(app, supabase, aPermission, lireToutesLesPages, enregistrerAuditServeur, estRejeu, heureDuPaiement, typesValides, partenaireValide);
   return { routes, mouvements, audit };
 }
 const reponse = () => { const r = { code: 200 }; r.status = (c) => { r.code = c; return r; }; r.json = (b) => { r.corps = b; return r; }; return r; };
