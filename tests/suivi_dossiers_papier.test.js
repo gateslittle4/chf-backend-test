@@ -99,3 +99,26 @@ test('Recherche : un dossier SANS aucune transaction (patient tout juste ajouté
   assert.deepStrictEqual(construireSuivi({ dossiers, episodes, paiements, fiches: [], mouvements, fenetre: fenetreJourHaiti('2026-11-28') }).map(l => l.dossier_id), ['d1']);
   assert.deepStrictEqual(construireSuivi({ dossiers, episodes, paiements, fiches: [], mouvements }).map(l => l.dossier_id), ['d1'], 'sans le drapeau : comme avant');
 });
+
+// ---- 09/12 : un dossier peut entrer plusieurs fois dans l'archive ----
+const { passagesDossierPapier: passages, etatDossierPapier: etat } = require('../utils/suiviDossiersPapier');
+test("plusieurs passages : chaque entrée a sa sortie (à la main ou automatique) ; le dernier passage est l'état actuel", () => {
+  const mouvements = [
+    { id: 'e1', type: 'entree', date: '2026-11-28T14:00:00Z', par: 'a' }, { id: 's1', type: 'sortie', date: '2026-11-28T15:00:00Z', par: 'a' },
+    { id: 'e2', type: 'entree', date: '2026-12-02T09:00:00Z', par: 'a' },
+    { id: 'e3', type: 'entree', date: '2026-12-05T09:00:00Z', par: 'b' },
+  ];
+  const achats = [{ date: '2026-12-02T10:30:00Z', numero_paiement: 77 }]; // pendant le 2e passage
+  const p = passages(mouvements, achats);
+  assert.strictEqual(p.length, 3);
+  assert.deepStrictEqual([p[0].entree.date, p[0].sortie.origine], ['2026-11-28T14:00:00Z', 'manuel']);
+  assert.deepStrictEqual([p[1].entree.id, p[1].sortie.origine, p[1].sortie.numero_paiement], ['e2', 'automatique', 77], "l'achat du 02/12 sort le 2e passage, pas le 3e");
+  assert.strictEqual(p[2].sortie, null, 'le dernier passage est encore dans l\'archive');
+  assert.deepStrictEqual([etat(mouvements, achats).etat, etat(mouvements, achats).entree.id], ['dans_archive', 'e3'], "l'état actuel = le dernier passage");
+});
+
+test("une entrée annulée ne compte pas dans l'historique ; sans mouvement : aucun passage", () => {
+  const p = passages([{ id: 'e1', type: 'entree', date: '2026-11-28T14:00:00Z' }, { id: 'e2', type: 'entree', date: '2026-12-02T09:00:00Z', annule: true }], []);
+  assert.strictEqual(p.length, 1);
+  assert.deepStrictEqual(passages([], []), []);
+});
