@@ -60,7 +60,12 @@ function fenetreJourHaiti(jour) {
 // Assemble les lignes de l'écran. dossiers [{ id, nom, numero_dossier }], paiements (non annulés, non supprimés, avec episode_id, date_paiement, fiche_id, mode, numero_paiement),
 // episodes [{ id, dossier_id }], fiches [{ id, breakdown }], mouvements [{ dossier_id, ... }]. fenetre { debut, fin } optionnelle : ne compte alors comme « transactions » que celles de la fenêtre.
 // inclureSansTransaction (recherche par nom, 28/11) : un dossier qui n'a encore AUCUNE transaction (patient tout juste ajouté) apparaît aussi, avec nb_transactions = 0, pour que l'archiviste puisse le cocher « entré ».
+// 09/12 (Esdras : « une colonne pour choisir le type de dossier : enceinte, partenaire, cartable, néo… ») : chaque ligne porte aussi
+//  - sexe (« Enceinte » n'est proposé qu'à une fille / femme),
+//  - types_archive : les types choisis à la main (tableau, ou null = jamais choisi),
+//  - est_partenaire / est_neo : ce que le site sait déjà (un épisode de patient partenaire ; un nouveau-né lié à sa mère) — l'écran s'en sert pour PRÉ-REMPLIR, sans rien enregistrer.
 function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre, inclureSansTransaction = false }) {
+  const partenaires = new Set((episodes || []).filter(e => e && e.type_patient === 'partenaire').map(e => e.dossier_id));
   const dossierDeEpisode = new Map((episodes || []).map(e => [e.id, e.dossier_id]));
   const ficheParId = new Map((fiches || []).map(f => [f.id, f]));
   const parDossier = new Map();
@@ -83,6 +88,7 @@ function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fe
     lignes.push({
       dossier_id: d.id, nom: d.nom || '', numero_dossier: d.numero_dossier || null, nb_transactions: transactions.length,
       derniere_transaction: Number.isFinite(derniere) ? new Date(derniere).toISOString() : null,
+      sexe: d.sexe || null, types_archive: Array.isArray(d.types_archive) ? d.types_archive : null, est_partenaire: partenaires.has(d.id), est_neo: !!d.mere_dossier_id,
       ...etatDossierPapier(n.mouvements, n.achats),
     });
   }

@@ -118,6 +118,7 @@ GET /api/dossiers-papier/suivi
 POST /api/dossiers-papier/mouvements
 PATCH /api/dossiers-papier/mouvements/:id/annuler
 PATCH /api/dossiers-papier/dossiers/:id
+PATCH /api/dossiers-papier/dossiers/:id/types
 POST /api/admin/users
 DELETE /api/admin/users/:uid
 POST /api/admin/generer-lien-reinitialisation
