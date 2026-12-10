@@ -139,9 +139,7 @@ app.post('/api/paiements', async (req, res) => {
       const exo = (req.body.exoneration && typeof req.body.exoneration === 'object') ? req.body.exoneration : {};
       const motifExo = typeof exo.motif === 'string' ? exo.motif.trim() : '';
       const rejeuExo = estRejeu(req);
-      if (motifExo.length < 3 && !rejeuExo) {
-        return res.status(400).json({ error: "Écris le motif de l'exonération (3 caractères au moins).", code: 'MOTIF_EXONERATION_REQUIS' });
-      }
+      // 09/12 (Esdras : « retire l'endroit où écrire le motif ») : le motif de l'exonération n'est plus exigé à la caisse ; s'il est envoyé, il est gardé au journal (qui a accordé reste tracé).
       // 28/10 : plafond réglé par la direction (Paramètres) pour ce que la CAISSE peut accorder ; la direction n'est jamais limitée. Un rejeu hors ligne n'est jamais refusé (la vente a déjà eu lieu).
       const pctDemande = Number(exo.pourcentage);
       if (!rejeuExo && Number.isFinite(pctDemande)) {
