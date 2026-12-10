@@ -126,7 +126,7 @@ const { construireSuivi, fenetreJourHaiti } = require('../utils/suiviDossiersPap
 const debutSuivi = source.indexOf('const tableDossiersPapierAbsente');
 const codeComplet = source.slice(debutSuivi, source.lastIndexOf("res.json({ success: true, mouvement: data });\n});\n") + "res.json({ success: true, mouvement: data });\n});\n".length);
 
-function monterSuivi({ droits = ['dossier_numero_saisir'], base }) {
+function monterSuivi({ droits = ['dossier_numero_saisir'], base, maintenant = '2026-11-28T20:00:00Z' }) {
   const routes = {};
   const app = { get: (c, f) => { routes['GET ' + c] = f; }, post: () => {}, patch: () => {} };
   const supabase = {
@@ -149,6 +149,12 @@ function monterSuivi({ droits = ['dossier_numero_saisir'], base }) {
   const lireToutesLesPages = async (fabrique) => { const r = await fabrique(); if (r.error) throw new Error(r.error.message); return r.data; };
   const lireParLotsDIds = async (ids, fabrique) => (ids.length ? lireToutesLesPages(() => fabrique(ids)) : []);
   new Function('app', 'supabase', 'aPermission', 'lireToutesLesPages', 'lireParLotsDIds', 'enregistrerAuditServeur', 'construireSuivi', 'fenetreJourHaiti', codeComplet)(app, supabase, aPermission, lireToutesLesPages, lireParLotsDIds, async () => {}, construireSuivi, fenetreJourHaiti);
+  // 10/12 : la liste d'un jour PASSÉ ne montre que les entrées ; l'horloge est donc fixée (par défaut : le soir du 28/11/2026, heure d'Haïti = « aujourd'hui » pour les tests du 28/11).
+  const msMaintenant = Date.parse(maintenant);
+  for (const cle of Object.keys(routes)) {
+    const f = routes[cle];
+    routes[cle] = async (...args) => { const vrai = Date.now; Date.now = () => msMaintenant; try { return await f(...args); } finally { Date.now = vrai; } };
+  }
   return routes;
 }
 const BASE = () => ({
@@ -172,12 +178,35 @@ test('Suivi du jour : les patients qui ont payé ce jour d\'Haïti ; la sortie a
   assert.deepStrictEqual([marie.sortie.origine, marie.sortie.numero_paiement, marie.entree.date], ['automatique', 516, '2026-11-28T14:00:00Z']);
 });
 
-test('Suivi : un autre jour montre les patients de CE jour ; un jour sans paiement donne une liste vide', async () => {
+test("Suivi : aujourd'hui, la liste = les patients qui ont une transaction ; un jour futur sans rien donne une liste vide", async () => {
   const routes = monterSuivi({ base: BASE() });
+  let res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
+  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom).sort(), ['Jean Pierre', 'Marie Joseph']);
+  res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-29' } }, res);
+  assert.deepStrictEqual(res.corps.lignes, []);
+});
+
+test("10/12 (Esdras) : un jour PASSÉ ne montre QUE les dossiers réellement entrés ce jour-là ; un patient qui a payé ce jour-là sans être entré n'y apparaît pas", async () => {
+  const base = BASE();
+  base.mouvements_dossier_papier.push({ id: 'm9', dossier_id: 'd1', type: 'entree', date: '2026-11-20T10:00:00Z', par: 'archive@chf.com', annule: false });
+  const routes = monterSuivi({ base });
+  // 20/11 : d2 (Jean Pierre) a payé mais n'est PAS entré → absent ; d1 est entré ce jour-là → présent (sans transaction ce jour-là).
   let res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-20' } }, res);
-  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom), ['Jean Pierre']);
+  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom), ['Marie Joseph']);
+  // Un jour passé sans aucune entrée : liste vide, même s'il y a des paiements.
   res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-01' } }, res);
   assert.deepStrictEqual(res.corps.lignes, []);
+});
+
+test("10/12 : le même jour, quand il est PASSÉ, perd les patients à transaction et les dossiers créés ce jour-là ; il redevient la liste « à entrer » tant qu'il est aujourd'hui", async () => {
+  const base = BASE();
+  base.dossiers.push({ id: 'd8', nom: 'Paul Cree', numero_dossier: '140', fusionne_dans: null, date_creation: '2026-11-28T13:00:00Z' });
+  const aujourdhui = monterSuivi({ base, maintenant: '2026-11-28T20:00:00Z' });
+  let res = reponse(); await aujourdhui['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
+  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom).sort(), ['Jean Pierre', 'Marie Joseph', 'Paul Cree']);
+  const lendemain = monterSuivi({ base, maintenant: '2026-11-29T20:00:00Z' });
+  res = reponse(); await lendemain['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
+  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom), ['Marie Joseph'], 'seul le dossier entré ce jour-là reste');
 });
 
 test('Suivi : recherche par nom (ou numéro) sur toutes les dates, sans les dossiers fusionnés ; 2 lettres au moins', async () => {
