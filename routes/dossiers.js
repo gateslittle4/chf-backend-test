@@ -70,8 +70,13 @@ app.post('/api/dossiers', async (req, res) => {
     const verif = await verifierMere(supabase, mere_dossier_id, null);
     if (!verif.ok) return res.status(verif.status).json({ error: verif.erreur });
   }
-  const ligneDossier = { numero_dossier, nom, nom_origine: nom, date_naissance: dateOuNull(date_naissance), telephone, adresse, local_id: local_id || null, ...(sexe ? { sexe } : {}), ...(mere_dossier_id ? { mere_dossier_id } : {}) };
+  // 10/12 (Esdras : « l'archivage gère ses propres dossiers ») : un dossier créé depuis l'onglet Archivage porte la marque cree_par_archive (voir sql/cree_par_archive_dossiers.sql) ; sans la colonne, on retombe sur l'insert d'avant.
+  let ligneDossier = { ...(req.body.depuis_archive === true ? { cree_par_archive: true } : {}), numero_dossier, nom, nom_origine: nom, date_naissance: dateOuNull(date_naissance), telephone, adresse, local_id: local_id || null, ...(sexe ? { sexe } : {}), ...(mere_dossier_id ? { mere_dossier_id } : {}) };
   let { data, error } = await supabase.from('dossiers').insert(ligneDossier).select().single();
+  if (error && error.code === '42703' && ligneDossier.cree_par_archive) {
+    const { cree_par_archive: _marque, ...sansMarque } = ligneDossier; ligneDossier = sansMarque;
+    ({ data, error } = await supabase.from('dossiers').insert(ligneDossier).select().single());
+  }
   if (error && error.code === '42703') {
     const { nom_origine, ...sansNomOrigine } = ligneDossier;
     ({ data, error } = await supabase.from('dossiers').insert(sansNomOrigine).select().single());
@@ -120,6 +125,8 @@ app.post('/api/dossiers', async (req, res) => {
           });
           if (erreurAudit) console.warn('Audit « dossier déjà enregistré » non enregistré :', erreurAudit.message);
         } catch (e) { console.warn('Audit « dossier déjà enregistré » non enregistré :', e.message); }
+        // 10/12 : la personne de l'archive vient de confirmer « c'est la même personne » : ce dossier devient aussi un dossier de l'archive (best-effort : sans la colonne, rien ne change).
+        if (req.body.depuis_archive === true) { try { await supabase.from('dossiers').update({ cree_par_archive: true }).eq('id', memeNumero.id).select('id').single(); } catch (_) { /* colonne absente */ } }
         return res.status(200).json({ ...memeNumero, dejaEnregistre: true });
       }
       return res.status(409).json({ error: `Le numéro de dossier "${numero_dossier}" est déjà utilisé par un autre patient${memeNumero && memeNumero.nom ? ` (« ${memeNumero.nom} »)` : ''}.` });

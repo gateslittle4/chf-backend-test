@@ -169,64 +169,54 @@ const BASE = () => ({
   mouvements_dossier_papier: [{ id: 'm1', dossier_id: 'd1', type: 'entree', date: '2026-11-28T14:00:00Z', par: 'archive@chf.com', annule: false }],
 });
 
-test('Suivi du jour : les patients qui ont payé ce jour d\'Haïti ; la sortie automatique vient du médicament acheté après l\'entrée', async () => {
+const SUIVI = '/api/dossiers-papier/suivi';
+const appeler = async (routes, query) => { const res = reponse(); await routes['GET ' + SUIVI]({ user: { id: 'u1' }, query }, res); return res; };
+
+test("Suivi du jour : la liste = les dossiers ENTRÉS ce jour-là par l'archive ; un patient qui a payé à la caisse mais n'est pas dans l'archive n'y est pas ; la sortie automatique vient du médicament acheté après l'entrée", async () => {
   const routes = monterSuivi({ base: BASE() });
-  const res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
+  const res = await appeler(routes, { jour: '2026-11-28' });
   assert.strictEqual(res.code, 200);
-  assert.deepStrictEqual(res.corps.lignes.map(l => [l.nom, l.etat]), [['Jean Pierre', 'pas_entre'], ['Marie Joseph', 'sorti']]);
-  const marie = res.corps.lignes.find(l => l.nom === 'Marie Joseph');
+  assert.deepStrictEqual(res.corps.lignes.map(l => [l.nom, l.etat]), [['Marie Joseph', 'sorti']], 'Jean Pierre a payé mais l\'archive ne l\'a jamais enregistré : il n\'apparaît pas');
+  const marie = res.corps.lignes[0];
   assert.deepStrictEqual([marie.sortie.origine, marie.sortie.numero_paiement, marie.entree.date], ['automatique', 516, '2026-11-28T14:00:00Z']);
 });
 
-test("Suivi : aujourd'hui, la liste = les patients qui ont une transaction ; un jour futur sans rien donne une liste vide", async () => {
-  const routes = monterSuivi({ base: BASE() });
-  let res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
-  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom).sort(), ['Jean Pierre', 'Marie Joseph']);
-  res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-29' } }, res);
-  assert.deepStrictEqual(res.corps.lignes, []);
+test("10/12 (Esdras) : les dossiers de la CAISSE ne viennent plus dans l'archivage — ni les patients qui ont payé, ni les dossiers créés ailleurs ; seuls comptent les entrées et les dossiers créés par l'archive (cree_par_archive)", async () => {
+  const base = BASE();
+  base.dossiers.push({ id: 'd8', nom: 'Paul Cree Caisse', numero_dossier: '140', fusionne_dans: null, date_creation: '2026-11-28T13:00:00Z' });
+  base.dossiers.push({ id: 'd7', nom: 'Anne Cree Archive', numero_dossier: '141', fusionne_dans: null, date_creation: '2026-11-28T13:30:00Z', cree_par_archive: true });
+  const routes = monterSuivi({ base });
+  const res = await appeler(routes, { jour: '2026-11-28' });
+  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom).sort(), ['Anne Cree Archive', 'Marie Joseph'], 'créé par la caisse = absent ; créé par l\'archive aujourd\'hui = présent même sans entrée');
+  const anne = res.corps.lignes.find(l => l.nom === 'Anne Cree Archive');
+  assert.strictEqual(anne.etat, 'pas_entre');
 });
 
-test("10/12 (Esdras) : un jour PASSÉ ne montre QUE les dossiers réellement entrés ce jour-là ; un patient qui a payé ce jour-là sans être entré n'y apparaît pas", async () => {
+test("Suivi : un jour PASSÉ ne montre QUE les dossiers réellement entrés ce jour-là (même un dossier créé par l'archive ce jour-là mais jamais entré n'y est plus) ; un jour sans entrée = liste vide", async () => {
   const base = BASE();
+  base.dossiers.push({ id: 'd7', nom: 'Anne Cree Archive', numero_dossier: '141', fusionne_dans: null, date_creation: '2026-11-28T13:30:00Z', cree_par_archive: true });
   base.mouvements_dossier_papier.push({ id: 'm9', dossier_id: 'd1', type: 'entree', date: '2026-11-20T10:00:00Z', par: 'archive@chf.com', annule: false });
-  const routes = monterSuivi({ base });
-  // 20/11 : d2 (Jean Pierre) a payé mais n'est PAS entré → absent ; d1 est entré ce jour-là → présent (sans transaction ce jour-là).
-  let res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-20' } }, res);
-  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom), ['Marie Joseph']);
-  // Un jour passé sans aucune entrée : liste vide, même s'il y a des paiements.
-  res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-01' } }, res);
-  assert.deepStrictEqual(res.corps.lignes, []);
-});
-
-test("10/12 : le même jour, quand il est PASSÉ, perd les patients à transaction et les dossiers créés ce jour-là ; il redevient la liste « à entrer » tant qu'il est aujourd'hui", async () => {
-  const base = BASE();
-  base.dossiers.push({ id: 'd8', nom: 'Paul Cree', numero_dossier: '140', fusionne_dans: null, date_creation: '2026-11-28T13:00:00Z' });
-  const aujourdhui = monterSuivi({ base, maintenant: '2026-11-28T20:00:00Z' });
-  let res = reponse(); await aujourdhui['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
-  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom).sort(), ['Jean Pierre', 'Marie Joseph', 'Paul Cree']);
   const lendemain = monterSuivi({ base, maintenant: '2026-11-29T20:00:00Z' });
-  res = reponse(); await lendemain['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
-  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom), ['Marie Joseph'], 'seul le dossier entré ce jour-là reste');
+  assert.deepStrictEqual((await appeler(lendemain, { jour: '2026-11-28' })).corps.lignes.map(l => l.nom), ['Marie Joseph']);
+  assert.deepStrictEqual((await appeler(lendemain, { jour: '2026-11-20' })).corps.lignes.map(l => l.nom), ['Marie Joseph'], 'jour passé : l\'entrée du 20/11');
+  assert.deepStrictEqual((await appeler(lendemain, { jour: '2026-11-01' })).corps.lignes, []);
+  const aujourdhui = monterSuivi({ base, maintenant: '2026-11-28T20:00:00Z' });
+  assert.deepStrictEqual((await appeler(aujourdhui, { jour: '2026-11-29' })).corps.lignes, [], 'un jour futur sans rien : liste vide');
 });
 
-test('Suivi : recherche par nom (ou numéro) sur toutes les dates, sans les dossiers fusionnés ; 2 lettres au moins', async () => {
-  const routes = monterSuivi({ base: BASE() });
-  let res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { q: 'mari' } }, res);
-  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom), ['Marie Joseph'], 'le dossier fusionné n\'apparaît pas');
-  res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { q: '121' } }, res);
-  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom), ['Jean Pierre']);
-  assert.strictEqual(res.corps.lignes[0].nb_transactions, 2, 'toutes les dates comptent dans une recherche');
-  res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { q: 'm' } }, res); assert.strictEqual(res.code, 400);
-});
-
-test('Suivi : la recherche trouve aussi un dossier sans aucune transaction (patient tout juste ajouté) ; la liste du jour non', async () => {
+test("Suivi : la RECHERCHE ne trouve que les dossiers de l'archive (créés par elle ou déjà entrés), sans les dossiers fusionnés ni ceux de la caisse ; 2 lettres au moins", async () => {
   const base = BASE();
-  base.dossiers.push({ id: 'd7', nom: 'Anne Nouvelle', numero_dossier: '130', fusionne_dans: null });
+  base.dossiers.push({ id: 'd7', nom: 'Anne Nouvelle', numero_dossier: '130', fusionne_dans: null, cree_par_archive: true });
   const routes = monterSuivi({ base });
-  let res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { q: 'nouvelle' } }, res);
-  assert.deepStrictEqual(res.corps.lignes.map(l => [l.nom, l.nb_transactions, l.etat]), [['Anne Nouvelle', 0, 'pas_entre']]);
-  res = reponse(); await routes['GET /api/dossiers-papier/suivi']({ user: { id: 'u1' }, query: { jour: '2026-11-28' } }, res);
-  assert.ok(!res.corps.lignes.some(l => l.nom === 'Anne Nouvelle'), 'pas dans la liste du jour : aucune transaction');
+  let res = await appeler(routes, { q: 'mari' });
+  assert.deepStrictEqual(res.corps.lignes.map(l => l.nom), ['Marie Joseph'], 'Marie Joseph est entrée dans l\'archive ; le dossier fusionné n\'apparaît pas');
+  res = await appeler(routes, { q: '121' });
+  assert.deepStrictEqual(res.corps.lignes, [], 'Jean Pierre (n° 121) n\'existe que dans la caisse : introuvable dans l\'archive');
+  res = await appeler(routes, { q: 'jean' });
+  assert.deepStrictEqual(res.corps.lignes, []);
+  res = await appeler(routes, { q: 'nouvelle' });
+  assert.deepStrictEqual(res.corps.lignes.map(l => [l.nom, l.nb_transactions, l.etat]), [['Anne Nouvelle', 0, 'pas_entre']], 'un dossier créé par l\'archive se trouve même sans entrée ni transaction');
+  res = await appeler(routes, { q: 'm' }); assert.strictEqual(res.code, 400);
 });
 
 test('Suivi : refusé sans droit ; l\'archiviste n\'a pas besoin de lire les paiements ; jour illisible = 400', async () => {
