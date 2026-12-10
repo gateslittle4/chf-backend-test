@@ -33,13 +33,14 @@ test('caisse avec exoneration_accorder : accorde, avec motif ; l\'audit est pré
   assert.deepStrictEqual(r.auditExoneration, { fiche_id: 'f1', episode_id: 'e1', patient: 'Marie', montant_exonere: 5000, pourcentage: 100, motif: 'Patient indigent, accord oral du directeur', rejeu: false });
 });
 
-test('caisse : sans motif → 400 MOTIF_EXONERATION_REQUIS, rien n\'est enregistré', async () => {
+test('caisse : le motif n\'est plus exigé (09/12, Esdras : « retire l\'endroit où écrire le motif ») — l\'exonération passe sans motif et reste tracée au journal ; un motif envoyé est gardé', async () => {
   for (const motif of [undefined, '', '  ', 'ok']) {
     const r = await appeler({ droits: ['caisse_travailler', 'exoneration_accorder'], corps: EXO(motif) });
-    assert.strictEqual(r.passe, undefined);
-    assert.strictEqual(r.code, 400);
-    assert.strictEqual(r.corps.code, 'MOTIF_EXONERATION_REQUIS');
+    assert.strictEqual(r.passe, true, `motif ${JSON.stringify(motif)}`);
+    assert.ok(r.auditExoneration, 'qui a accordé reste tracé');
   }
+  const avec = await appeler({ droits: ['caisse_travailler', 'exoneration_accorder'], corps: EXO('Patient indigent') });
+  assert.strictEqual(avec.auditExoneration.motif, 'Patient indigent');
 });
 
 test('caisse : un rejeu de la file hors ligne n\'est jamais refusé (motif ou pas) — il est tracé avec rejeu = true', async () => {
