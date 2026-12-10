@@ -54,38 +54,44 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
   if (!recherche && !fenetre) return res.status(400).json({ error: 'jour (AAAA-MM-JJ) ou q (2 lettres au moins) requis.' });
   try {
     let dossiers;
-    const idsForces = new Set(); // 09/12 : les dossiers ENTRÉS ce jour-là apparaissent même s'ils n'ont fait aucune transaction ce jour-là (journal des entrées)
+    const idsForces = new Set(); // 10/12 : TOUS les dossiers de la liste sont ceux de l'archive (entrés ce jour-là, ou créés ce jour-là par l'archive) : aucun n'est écarté pour « pas de transaction »
+    // 10/12 (Esdras : « je ne veux pas que les dossiers de la caisse viennent dans la partie archivage ; l'archivage gère ses propres dossiers ») : les dossiers de l'archive = ceux CRÉÉS par l'archive
+    // (colonne cree_par_archive, sql/cree_par_archive_dossiers.sql) + ceux qui ont déjà une entrée dans le journal des dossiers papier. Ni les paiements ni les dossiers créés par la caisse n'en font partie.
+    const idsArchive = async () => {
+      const ids = new Set();
+      try {
+        for (const m of await lireToutesLesPages(() => supabase.from('mouvements_dossier_papier').select('id, dossier_id').eq('annule', false).order('id'))) if (m.dossier_id) ids.add(m.dossier_id);
+      } catch (e) { if (!tableDossiersPapierAbsente(e)) throw e; }
+      try {
+        for (const d of await lireToutesLesPages(() => supabase.from('dossiers').select('id').eq('cree_par_archive', true).is('fusionne_dans', null).order('id'))) if (d.id) ids.add(d.id);
+      } catch (e) { /* colonne pas encore créée : seuls les dossiers déjà entrés comptent */ }
+      return [...ids];
+    };
     if (recherche) {
       const motif = `%${q.replace(/[%_\\]/g, ' ')}%`;
       const colonnes = await colonnesDossiersLisibles();
+      const ids = await idsArchive();
       const [parNom, parNumero] = await Promise.all([
-        supabase.from('dossiers').select(colonnes).is('fusionne_dans', null).ilike('nom', motif).order('nom').limit(50),
-        supabase.from('dossiers').select(colonnes).is('fusionne_dans', null).ilike('numero_dossier', motif).order('nom').limit(50),
+        lireParLotsDIds(ids, lot => supabase.from('dossiers').select(colonnes).in('id', lot).is('fusionne_dans', null).ilike('nom', motif).order('nom').limit(50)),
+        lireParLotsDIds(ids, lot => supabase.from('dossiers').select(colonnes).in('id', lot).is('fusionne_dans', null).ilike('numero_dossier', motif).order('nom').limit(50)),
       ]);
-      if (parNom.error) throw parNom.error;
-      if (parNumero.error) throw parNumero.error;
-      const vus = new Map(); [...(parNom.data || []), ...(parNumero.data || [])].forEach(d => vus.set(d.id, d));
-      dossiers = [...vus.values()].slice(0, 50);
+      const vus = new Map(); [...parNom, ...parNumero].forEach(d => vus.set(d.id, d));
+      dossiers = [...vus.values()].sort((a, b) => String(a.nom || '').localeCompare(String(b.nom || ''), 'fr')).slice(0, 50);
     } else {
-      // 10/12 (Esdras : « je ne veux pas que des dossiers non entrés dans l'archive un jour passé apparaissent dans la liste, même s'ils ont fait une transaction ce jour-là ») :
-      // pour un jour DÉJÀ PASSÉ, la liste = uniquement les dossiers réellement ENTRÉS ce jour-là (journal des entrées). Les transactions et les créations de dossier ne la remplissent que pour
-      // aujourd'hui (ou un jour à venir) : c'est la liste « à entrer » de l'archiviste.
+      // Jour DÉJÀ PASSÉ : seulement les dossiers entrés ce jour-là. Aujourd'hui (ou à venir) : les entrées du jour + les dossiers que l'archive vient de créer et qui ne sont pas encore entrés.
       const jourPasse = new Date(fenetre.fin).getTime() <= Date.now();
-      const duJour = jourPasse ? [] : await lireToutesLesPages(() => supabase.from('paiements').select('id, episode_id').or('annule.eq.false,annule.is.null').is('supprime_le', null)
-        .gte('date_paiement', fenetre.debut).lt('date_paiement', fenetre.fin).order('date_paiement').order('id'));
-      const idsEpisodes = [...new Set(duJour.map(p => p.episode_id).filter(Boolean))];
-      const episodesDuJour = idsEpisodes.length === 0 ? [] : await lireParLotsDIds(idsEpisodes, lot => supabase.from('episodes').select('id, dossier_id').in('id', lot).order('id'));
-      const idsDossiers = [...new Set(episodesDuJour.map(e => e.dossier_id).filter(Boolean))];
+      const idsDossiers = [];
+      const ajouter = (id) => { if (id) { idsForces.add(id); if (!idsDossiers.includes(id)) idsDossiers.push(id); } };
       try {
         const entreesDuJour = await lireToutesLesPages(() => supabase.from('mouvements_dossier_papier').select('id, dossier_id').eq('type', 'entree').eq('annule', false).gte('date', fenetre.debut).lt('date', fenetre.fin).order('date').order('id'));
-        for (const m of entreesDuJour) { if (m.dossier_id) { idsForces.add(m.dossier_id); if (!idsDossiers.includes(m.dossier_id)) idsDossiers.push(m.dossier_id); } }
+        for (const m of entreesDuJour) ajouter(m.dossier_id);
       } catch (e) { if (!tableDossiersPapierAbsente(e)) throw e; }
-      // 09/12 (Esdras : « l'archive veut être indépendante : entrer le nom du patient sans dépendre de la caisse ») : les dossiers CRÉÉS ce jour-là (par l'archive ou ailleurs) apparaissent aussi,
-      // même sans aucun paiement — hors ventes au comptoir (numéro AUTO-…).
-      if (!jourPasse) try {
-        const crees = await lireToutesLesPages(() => supabase.from('dossiers').select('id, numero_dossier').is('fusionne_dans', null).gte('date_creation', fenetre.debut).lt('date_creation', fenetre.fin).order('date_creation').order('id'));
-        for (const d of crees) { if (d.id && !/^AUTO-/i.test(String(d.numero_dossier || ''))) { idsForces.add(d.id); if (!idsDossiers.includes(d.id)) idsDossiers.push(d.id); } }
-      } catch (e) { /* lecture facultative : la liste du jour reste celle d'avant */ }
+      if (!jourPasse) {
+        try {
+          const crees = await lireToutesLesPages(() => supabase.from('dossiers').select('id').eq('cree_par_archive', true).is('fusionne_dans', null).gte('date_creation', fenetre.debut).lt('date_creation', fenetre.fin).order('date_creation').order('id'));
+          for (const d of crees) ajouter(d.id);
+        } catch (e) { /* colonne pas encore créée : la liste reste celle des entrées du jour */ }
+      }
       const colonnes = await colonnesDossiersLisibles();
       dossiers = await lireParLotsDIds(idsDossiers, lot => supabase.from('dossiers').select(colonnes).in('id', lot).is('fusionne_dans', null).order('id'));
     }

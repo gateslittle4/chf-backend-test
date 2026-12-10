@@ -1660,9 +1660,10 @@ test("POST /api/dossiers fige nom_origine=nom à la création (avec repli 42703 
   const blocPost = src.slice(src.indexOf("app.post('/api/dossiers'"), src.indexOf("app.get('/api/dossiers/:id'"));
   // 14/10 : la ligne est construite une fois (ligneDossier) — le premier essai l'insère telle quelle, avec nom_origine ; les replis retirent d'abord
   // nom_origine (comme avant), puis le sexe en dernier recours.
-  assert.match(blocPost, /const ligneDossier = \{ numero_dossier, nom, nom_origine: nom, date_naissance: dateOuNull\(date_naissance\), telephone, adresse, local_id: local_id \|\| null,/,
+  assert.match(blocPost, /let ligneDossier = \{ \.\.\.\(req\.body\.depuis_archive === true \? \{ cree_par_archive: true \} : \{\}\), numero_dossier, nom, nom_origine: nom, date_naissance: dateOuNull\(date_naissance\), telephone, adresse, local_id: local_id \|\| null,/,
     "la ligne d'insertion doit inclure nom_origine: nom");
   assert.match(blocPost, /let \{ data, error \} = await supabase\.from\('dossiers'\)\.insert\(ligneDossier\)\.select\(\)\.single\(\);/, "le premier essai insère la ligne complète");
+  assert.match(blocPost, /error\.code === '42703' && ligneDossier\.cree_par_archive\) \{\s*const \{ cree_par_archive: _marque, \.\.\.sansMarque \} = ligneDossier;/, "10/12 : sans la colonne cree_par_archive (SQL pas collé), on retombe sur l'insert d'avant");
   assert.match(blocPost, /if \(error && error\.code === '42703'\) \{\s*const \{ nom_origine, \.\.\.sansNomOrigine \} = ligneDossier;/,
     "doit se replier sur l'insert sans nom_origine si la colonne n'existe pas encore en base — comme les autres fonctions/colonnes pas encore déployées dans ce projet (42883 pour les RPC)");
 
