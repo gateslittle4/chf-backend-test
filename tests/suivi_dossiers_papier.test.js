@@ -122,3 +122,13 @@ test("une entrée annulée ne compte pas dans l'historique ; sans mouvement : au
   assert.strictEqual(p.length, 1);
   assert.deepStrictEqual(passages([], []), []);
 });
+
+test("journal des entrées : un dossier ENTRÉ ce jour-là apparaît même sans transaction ce jour-là (idsForces) ; les corrections de l'entrée sont renvoyées", () => {
+  const dossiers = [{ id: 'a', nom: 'Anide', numero_dossier: '1' }, { id: 'b', nom: 'Bob', numero_dossier: '2' }];
+  const mouvements = [{ id: 'e1', dossier_id: 'a', type: 'entree', date: '2026-12-09T14:00:00Z', par: 'x', corrections: [{ date: '2026-12-09T15:00:00Z', par: 'x', avant: { types: ['A'] }, apres: { types: ['B'] }, motif: null }] }];
+  const sans = construireSuivi({ dossiers, episodes: [], paiements: [], fiches: [], mouvements, fenetre: null });
+  assert.strictEqual(sans.length, 0, 'sans transaction ni mouvement forcé : absent');
+  const avec = construireSuivi({ dossiers, episodes: [], paiements: [], fiches: [], mouvements, fenetre: null, idsForces: new Set(['a']) });
+  assert.deepStrictEqual(avec.map(l => l.dossier_id), ['a']);
+  assert.strictEqual(avec[0].passages[0].entree.corrections.length, 1);
+});
