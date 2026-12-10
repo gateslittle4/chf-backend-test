@@ -153,7 +153,7 @@ app.post('/api/episodes', async (req, res) => {
   // 16/10 : hors vente comptoir et import, le numéro n'est plus exigé — et seule la caisse peut en fournir un ; sans numéro, le dossier est « en attente » (EN-ATTENTE-…).
   let numeroDuDossier = d.numero_dossier || null;
   if (!exempteIdentite) {
-    const erreurIdentite = erreurIdentiteDossier({ sexe: d.sexe, date_naissance: d.date_naissance });
+    const erreurIdentite = erreurIdentiteDossier({ sexe: d.sexe, date_naissance: d.date_naissance }, Date.now(), { ageObligatoire: await (async () => { try { const { data: reglage } = await supabase.from('catalog').select('items').eq('type', 'parametres').maybeSingle(); return !!(reglage && reglage.items && !Array.isArray(reglage.items) && reglage.items.ageObligatoireNouveauDossier === true); } catch (_) { return false; } })() });
     if (erreurIdentite) return res.status(400).json({ error: erreurIdentite, code: 'IDENTITE_INCOMPLETE' });
     if (numeroDuDossier && String(numeroDuDossier).trim()) {
       if (!(await aPermission(req.user.id, 'caisse_travailler'))) {

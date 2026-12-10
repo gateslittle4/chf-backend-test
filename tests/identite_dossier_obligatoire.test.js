@@ -19,7 +19,10 @@ test("erreurIdentiteDossier : identité complète → aucune erreur (date estim�
 
 test("erreurIdentiteDossier : chaque champ manquant ou faux donne un message précis", () => {
   assert.match(erreurIdentiteDossier({ ...ok, sexe: undefined }, MAINTENANT), /sexe est obligatoire/);
-  assert.match(erreurIdentiteDossier({ ...ok, date_naissance: undefined }, MAINTENANT), /date de naissance est obligatoire/);
+  // 09/12 : la date de naissance n'est plus obligatoire par défaut ; obligatoire seulement si le réglage le demande
+  assert.strictEqual(erreurIdentiteDossier({ ...ok, date_naissance: undefined }, MAINTENANT), null);
+  assert.strictEqual(erreurIdentiteDossier({ ...ok, date_naissance: '' }, MAINTENANT), null);
+  assert.match(erreurIdentiteDossier({ ...ok, date_naissance: undefined }, MAINTENANT, { ageObligatoire: true }), /date de naissance est obligatoire/);
   assert.match(erreurIdentiteDossier({ ...ok, date_naissance: '2026-13-40' }, MAINTENANT), /pas valide/);
   assert.match(erreurIdentiteDossier({ ...ok, date_naissance: '1899-12-31' }, MAINTENANT), /pas valide/);
   assert.match(erreurIdentiteDossier({ ...ok, date_naissance: '2026-12-31' }, MAINTENANT), /pas valide/);
@@ -38,7 +41,7 @@ test("POST /api/episodes (qui crée aussi le dossier) applique la même règle, 
   // 21/10 : fenêtre élargie (vérification du montant des fiches ajoutée avant la création du dossier, voir utils/verificationPrixFiche.js).
   const bloc = serveur.slice(i, i + 9800); // 30/11 : + le contrôle anti-doublon des actes
   assert.match(bloc, /const exempteIdentite = d\.voie_entree === 'vente_comptoir' \|\| d\.import_sauvegarde === true;/);
-  assert.match(bloc, /erreurIdentiteDossier\(\{ sexe: d\.sexe, date_naissance: d\.date_naissance \}\)/);
+  assert.match(bloc, /erreurIdentiteDossier\(\{ sexe: d\.sexe, date_naissance: d\.date_naissance \}, Date\.now\(\), \{ ageObligatoire: await/);
   assert.ok(bloc.indexOf('erreurIdentiteDossier') < bloc.indexOf(".from('dossiers')"), 'le contrôle précède la création du dossier');
   assert.ok(bloc.indexOf("dejaCree") < bloc.indexOf('erreurIdentiteDossier'), "un rejeu d'un dossier déjà créé reste renvoyé tel quel");
 });

@@ -35,7 +35,8 @@ app.post('/api/dossiers', async (req, res) => {
   }
   // Après le rejeu : un dossier déjà créé (avant cette règle) qu'on renvoie par idempotence reste renvoyé tel quel.
   // 15/10 : sexe ET date de naissance obligatoires à la création (voir utils/dossiers.js::erreurIdentiteDossier).
-  const erreurIdentite = erreurIdentiteDossier({ sexe, date_naissance });
+  // 09/12 : l'âge n'est plus obligatoire par défaut ; Paramètres > « Âge obligatoire à la création d'un dossier » (ageObligatoireNouveauDossier) le rétablit. Lecture sans effet si les réglages sont illisibles (défaut : facultatif).
+  const erreurIdentite = erreurIdentiteDossier({ sexe, date_naissance }, Date.now(), { ageObligatoire: await (async () => { try { const { data: reglage } = await supabase.from('catalog').select('items').eq('type', 'parametres').maybeSingle(); return !!(reglage && reglage.items && !Array.isArray(reglage.items) && reglage.items.ageObligatoireNouveauDossier === true); } catch (_) { return false; } })() });
   if (erreurIdentite) return res.status(400).json({ error: erreurIdentite, code: 'IDENTITE_INCOMPLETE' });
   // 16/10 (Esdras) : SEULE LA CAISSE donne un numéro de dossier (quand la personne a payé). Sans numéro, le dossier est créé « en attente » sous un numéro provisoire
   // (EN-ATTENTE-…) que la caisse remplace ensuite (POST /api/dossiers/:id/numero). Un numéro fourni par quelqu'un qui n'a ni la caisse ni dossier_numero_saisir (archive) est REFUSÉ, jamais ignoré en silence.

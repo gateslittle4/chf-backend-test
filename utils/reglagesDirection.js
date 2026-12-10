@@ -27,6 +27,8 @@ function nombreOuDefaut(valeur, defaut, { min, max, entier = false } = {}) {
 const exonerationMaxCaisse = (reglages) => nombreOuDefaut(reglages && reglages.exonerationPourcentageMaxCaisse, DEFAUTS.exonerationPourcentageMaxCaisse, { min: 0, max: 100 });
 // 0 = coupé ; 1 à 120 minutes ; une valeur absente ou illisible garde les 10 minutes d'origine (la protection reste active).
 const delaiDoublonActes = (reglages) => nombreOuDefaut(reglages && reglages.delaiDoublonActesMinutes, DEFAUTS.delaiDoublonActesMinutes, { min: 0, max: 120, entier: true });
+// 09/12 (Esdras : « fais que l'âge ne soit plus obligatoire ») : false par défaut ; true = la date de naissance (ou l'âge approximatif) est exigée à la création d'un dossier, comme avant.
+const ageObligatoireDossier = (reglages) => !!(reglages && reglages.ageObligatoireNouveauDossier === true);
 const plafondCredit = (reglages) => nombreOuDefaut(reglages && reglages.plafondCreditEpisode, DEFAUTS.plafondCreditEpisode, { min: 0 });
 // Active sauf si la direction l'a EXPLICITEMENT coupée (une valeur absente ou illisible garde la fermeture automatique : jamais de poste oublié ouvert par accident).
 const fermetureAutoActive = (reglages) => !(reglages && reglages.fermetureAutoPostes === false);
@@ -45,4 +47,4 @@ const joursCorbeille = (reglages, defaut = DEFAUTS.joursCorbeille) => nombreOuDe
 const messageExonerationTropElevee = (pourcentage, max) => `La caisse peut accorder une exonération de ${max} % au plus (demandée : ${pourcentage} %). Au-delà, la direction doit l'accorder.`;
 const messagePlafondCredit = (dette, plafond) => `Cette fiche laisserait ${dette} Gdes à crédit sur cet épisode ; la limite fixée par la direction est de ${plafond} Gdes. Encaisse davantage maintenant, ou demande à la direction.`;
 
-module.exports = { DEFAUTS, lireReglagesDirection, nombreOuDefaut, delaiDoublonActes, exonerationMaxCaisse, plafondCredit, heuresFinPoste, joursCorbeille, fermetureAutoActive, stockIllimiteActif, messageExonerationTropElevee, messagePlafondCredit };
+module.exports = { DEFAUTS, lireReglagesDirection, nombreOuDefaut, ageObligatoireDossier, delaiDoublonActes, exonerationMaxCaisse, plafondCredit, heuresFinPoste, joursCorbeille, fermetureAutoActive, stockIllimiteActif, messageExonerationTropElevee, messagePlafondCredit };
