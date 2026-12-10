@@ -102,12 +102,17 @@ test("archive (dossier_numero_saisir) : crée un patient AVEC le numéro qu'il a
   assert.strictEqual(supabase.dossiers.length, 2);
 });
 
-test("archive : taper le numéro à la création ne lui donne PAS le droit de donner ou changer le numéro d'un dossier existant (caisse seulement)", async () => {
-  const r = routesNumero({ droits: ['dossier_creer', 'dossier_numero_saisir'], rpc: { numero_dossier_propose: { data: '5002', error: null } } });
-  assert.strictEqual((await r.appeler('GET /api/dossiers/numero-propose')).code, 403);
-  const donne = await r.appeler('POST /api/dossiers/:id/numero', { params: { id: 'd1' }, body: { numero: '7777' } });
-  assert.strictEqual(donne.code, 403);
-  assert.strictEqual(r.appelsRpc.length, 0);
+test("archive (09/12, Esdras : « l'archive donne le numéro du dossier ») : elle propose le prochain numéro et le donne à un dossier existant, comme la caisse ; un rôle SANS dossier_numero_saisir reste refusé", async () => {
+  const r = routesNumero({ droits: ['dossier_creer', 'dossier_numero_saisir'], rpc: { numero_dossier_propose: { data: '5002', error: null }, attribuer_numero_dossier: { data: { numero: '5002', ancien: 'EN-ATTENTE-1', inchange: false, automatique: true }, error: null } } });
+  const propose = await r.appeler('GET /api/dossiers/numero-propose');
+  assert.strictEqual(propose.code, 200); assert.strictEqual(propose.corps.numero, '5002');
+  const donne = await r.appeler('POST /api/dossiers/:id/numero', { params: { id: 'd1' }, body: { numero: '5002' } });
+  assert.strictEqual(donne.code, 200);
+  assert.ok(r.appelsRpc.some(a => a[0] === 'attribuer_numero_dossier'), 'le numéro passe par la même fonction atomique que la caisse');
+  const infirmier = routesNumero({ droits: ['dossier_creer'], rpc: { numero_dossier_propose: { data: '5002', error: null } } });
+  assert.strictEqual((await infirmier.appeler('GET /api/dossiers/numero-propose')).code, 403);
+  assert.strictEqual((await infirmier.appeler('POST /api/dossiers/:id/numero', { params: { id: 'd1' }, body: { numero: '7777' } })).code, 403);
+  assert.strictEqual(infirmier.appelsRpc.length, 0);
 });
 
 test("la caisse : peut créer un dossier avec un numéro, ou sans (en attente) ; un numéro réservé ou trop long est refusé (400)", async () => {

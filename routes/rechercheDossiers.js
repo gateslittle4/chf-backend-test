@@ -63,7 +63,8 @@ app.get('/api/dossiers/recherche', async (req, res) => {
 // ⚠️ Ces routes sont déclarées AVANT /api/dossiers/:id (sinon « numero-propose » serait pris pour un identifiant de dossier).
 // ============================================================================================
 app.get('/api/dossiers/numero-propose', async (req, res) => {
-  if (!(await aPermission(req.user.id, 'caisse_travailler'))) return res.status(403).json({ error: "Seule la caisse peut donner un numéro de dossier.", code: 'NUMERO_RESERVE_CAISSE' });
+  // 09/12 (Esdras : « l'archive donne le numéro du dossier ») : la caisse ET l'archive (dossier_numero_saisir) proposent et donnent les numéros — une seule suite de numéros pour tout l'hôpital.
+  if (!(await aPermission(req.user.id, 'caisse_travailler')) && !(await aPermission(req.user.id, 'dossier_numero_saisir'))) return res.status(403).json({ error: "Seules la caisse et l'archive peuvent donner un numéro de dossier.", code: 'NUMERO_RESERVE_CAISSE' });
   const { data, error } = await supabase.rpc('numero_dossier_propose');
   if (error) {
     if (['42883', 'PGRST202'].includes(String(error.code))) return res.status(503).json({ error: "Le script sql/numero_dossier_compteur.sql n'est pas encore collé dans Supabase : le numéro automatique n'est pas disponible." });
@@ -74,7 +75,7 @@ app.get('/api/dossiers/numero-propose', async (req, res) => {
 
 // Donne (ou change) le numéro d'un dossier. Corps : { numero }. Le serveur refuse un numéro déjà pris (409) ; le compteur n'avance que si c'est le numéro proposé.
 app.post('/api/dossiers/:id/numero', async (req, res) => {
-  if (!(await aPermission(req.user.id, 'caisse_travailler'))) return res.status(403).json({ error: "Seule la caisse peut donner ou changer un numéro de dossier.", code: 'NUMERO_RESERVE_CAISSE' });
+  if (!(await aPermission(req.user.id, 'caisse_travailler')) && !(await aPermission(req.user.id, 'dossier_numero_saisir'))) return res.status(403).json({ error: "Seules la caisse et l'archive peuvent donner ou changer un numéro de dossier.", code: 'NUMERO_RESERVE_CAISSE' });
   const erreurNumero = erreurNumeroDossier(req.body && req.body.numero);
   if (erreurNumero) return res.status(400).json({ error: erreurNumero });
   const numero = String(req.body.numero).trim();
