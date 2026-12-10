@@ -49,7 +49,7 @@ function passagesDossierPapier(mouvements, achats) {
     let sortie = null;
     if (manuelle && (!achat || temps(manuelle.date) <= temps(achat.date))) sortie = { id: manuelle.id || null, date: manuelle.date, origine: 'manuel', par: manuelle.par || null, numero_paiement: null };
     else if (achat) sortie = { id: null, date: achat.date, origine: 'automatique', par: null, numero_paiement: achat.numero_paiement == null ? null : achat.numero_paiement };
-    return { entree: { id: e.id || null, date: e.date, par: e.par || null, types: Array.isArray(e.types) ? e.types : null, nom: e.nom_dossier || null, numero: e.numero_dossier || null, partenaire: e.partenaire || null }, sortie };
+    return { entree: { id: e.id || null, date: e.date, par: e.par || null, types: Array.isArray(e.types) ? e.types : null, nom: e.nom_dossier || null, numero: e.numero_dossier || null, partenaire: e.partenaire || null, corrections: Array.isArray(e.corrections) ? e.corrections : [] }, sortie };
   });
 }
 
@@ -83,7 +83,7 @@ function fenetreJourHaiti(jour) {
 //  - sexe (« Enceinte » n'est proposé qu'à une fille / femme),
 //  - types_archive : les types choisis à la main (tableau, ou null = jamais choisi),
 //  - est_partenaire / est_neo : ce que le site sait déjà (un épisode de patient partenaire ; un nouveau-né lié à sa mère) — l'écran s'en sert pour PRÉ-REMPLIR, sans rien enregistrer.
-function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre, inclureSansTransaction = false }) {
+function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre, inclureSansTransaction = false, idsForces = new Set() }) {
   const partenaires = new Set((episodes || []).filter(e => e && e.type_patient === 'partenaire').map(e => e.dossier_id));
   const partenaireConnu = new Map(); // dossier_id → nom du partenaire d'un de ses épisodes (sert à PRÉ-REMPLIR la liste, rien n'est enregistré)
   for (const e of episodes || []) { if (e && e.type_patient === 'partenaire' && e.ong_partenaire && !partenaireConnu.has(e.dossier_id)) partenaireConnu.set(e.dossier_id, e.ong_partenaire); }
@@ -104,7 +104,7 @@ function construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fe
   for (const d of dossiers || []) {
     const n = parDossier.get(d.id) || { paiements: [], achats: [], mouvements: [] };
     const transactions = n.paiements.filter(dansFenetre);
-    if (transactions.length === 0 && !inclureSansTransaction) continue; // dans la liste du jour, seuls les patients qui ont fait une transaction apparaissent
+    if (transactions.length === 0 && !inclureSansTransaction && !idsForces.has(d.id)) continue; // dans la liste du jour, seuls les patients qui ont fait une transaction apparaissent
     const derniere = transactions.map(p => temps(p.date_paiement)).filter(Number.isFinite).sort((a, b) => b - a)[0];
     lignes.push({
       dossier_id: d.id, nom: d.nom || '', numero_dossier: d.numero_dossier || null, nb_transactions: transactions.length,

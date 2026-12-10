@@ -54,6 +54,7 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
   if (!recherche && !fenetre) return res.status(400).json({ error: 'jour (AAAA-MM-JJ) ou q (2 lettres au moins) requis.' });
   try {
     let dossiers;
+    const idsForces = new Set(); // 09/12 : les dossiers ENTRÉS ce jour-là apparaissent même s'ils n'ont fait aucune transaction ce jour-là (journal des entrées)
     if (recherche) {
       const motif = `%${q.replace(/[%_\\]/g, ' ')}%`;
       const colonnes = await colonnesDossiersLisibles();
@@ -71,6 +72,10 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
       const idsEpisodes = [...new Set(duJour.map(p => p.episode_id).filter(Boolean))];
       const episodesDuJour = await lireParLotsDIds(idsEpisodes, lot => supabase.from('episodes').select('id, dossier_id').in('id', lot).order('id'));
       const idsDossiers = [...new Set(episodesDuJour.map(e => e.dossier_id).filter(Boolean))];
+      try {
+        const entreesDuJour = await lireToutesLesPages(() => supabase.from('mouvements_dossier_papier').select('id, dossier_id').eq('type', 'entree').eq('annule', false).gte('date', fenetre.debut).lt('date', fenetre.fin).order('date').order('id'));
+        for (const m of entreesDuJour) { if (m.dossier_id) { idsForces.add(m.dossier_id); if (!idsDossiers.includes(m.dossier_id)) idsDossiers.push(m.dossier_id); } }
+      } catch (e) { if (!tableDossiersPapierAbsente(e)) throw e; }
       const colonnes = await colonnesDossiersLisibles();
       dossiers = await lireParLotsDIds(idsDossiers, lot => supabase.from('dossiers').select(colonnes).in('id', lot).is('fusionne_dans', null).order('id'));
     }
@@ -82,7 +87,7 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
     let mouvements = [];
     try { mouvements = await lireParLotsDIds(idsDossiers, lot => supabase.from('mouvements_dossier_papier').select('*').in('dossier_id', lot).eq('annule', false).order('date').order('id')); }
     catch (e) { if (!tableDossiersPapierAbsente(e)) throw e; } // SQL pas encore appliqué : aucun mouvement connu, tout est « pas entré »
-    res.json({ jour: fenetre ? jour : null, q: recherche ? q : null, lignes: construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre, inclureSansTransaction: recherche }) });
+    res.json({ jour: fenetre ? jour : null, q: recherche ? q : null, lignes: construireSuivi({ dossiers, episodes, paiements, fiches, mouvements, fenetre, inclureSansTransaction: recherche, idsForces }) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -253,7 +258,11 @@ app.patch('/api/dossiers-papier/mouvements/:id/corriger', async (req, res) => {
   const { data: avant, error: erreurLecture } = await supabase.from('mouvements_dossier_papier').select('*').eq('id', req.params.id).maybeSingle();
   if (erreurLecture) return res.status(tableDossiersPapierAbsente(erreurLecture) ? 503 : 500).json({ error: erreurLecture.message });
   if (!avant || avant.annule === true || avant.type !== 'entree') return res.status(404).json({ error: 'Entrée introuvable, ou annulée.' });
-  const { data, error } = await supabase.from('mouvements_dossier_papier').update(partenaireCorrige === undefined ? { types } : { types, partenaire: partenaireCorrige }).eq('id', req.params.id).select();
+  // 09/12 : la correction S'AJOUTE à l'historique de l'entrée (qui, quand, avant → après, motif) ; l'ancienne valeur reste visible. Colonne `corrections` absente (SQL pas collé) : la correction est faite quand même, notée au journal d'audit seulement.
+  const colonnesCorrigees = partenaireCorrige === undefined ? { types } : { types, partenaire: partenaireCorrige };
+  const correction = { date: new Date().toISOString(), par: req.user.email || req.user.id, avant: { types: Array.isArray(avant.types) ? avant.types : null, partenaire: avant.partenaire || null }, apres: { types, partenaire: partenaireCorrige === undefined ? (avant.partenaire || null) : partenaireCorrige }, motif: motif || null };
+  let { data, error } = await supabase.from('mouvements_dossier_papier').update({ ...colonnesCorrigees, corrections: [...(Array.isArray(avant.corrections) ? avant.corrections : []), correction] }).eq('id', req.params.id).select();
+  if (error && error.code === '42703') ({ data, error } = await supabase.from('mouvements_dossier_papier').update(colonnesCorrigees).eq('id', req.params.id).select());
   if (error) return res.status(error.code === '42703' ? 503 : 500).json({ error: error.code === '42703' ? "Les dates figées ne sont pas encore activées : colle dates_archive_figees.sql dans le SQL Editor de Supabase." : error.message });
   if (!data || data.length === 0) return res.status(404).json({ error: "Entrée introuvable — rien n'a été modifié." });
   await enregistrerAuditServeur(req, 'entree_archive_corrigee', { dossier_id: avant.dossier_id, mouvement_id: avant.id, date: avant.date, avant: Array.isArray(avant.types) ? avant.types : null, apres: types, ...(partenaireCorrige !== undefined ? { partenaire_avant: avant.partenaire || null, partenaire_apres: partenaireCorrige } : {}), ...(motif ? { motif } : {}), confirme: true });

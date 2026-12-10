@@ -122,3 +122,16 @@ test("partenaire choisi dans la liste : gardé sur le dossier ET sur la visite e
   const inchange = reponse(); await m.routes['PATCH /api/dossiers-papier/dossiers/:id/types'](requete({ types: ['Partenaire'] }, { id: 'd1' }), inchange);
   assert.strictEqual(m.dossiers[0].partenaire_archive, null, 'partenaire absent du corps : inchangé');
 });
+
+test("une correction S'AJOUTE à l'historique de l'entrée (qui, quand, avant → après, motif) ; l'ancienne valeur reste visible ; les corrections s'empilent", async () => {
+  const m = monter();
+  await entrer(m, { local_id: 'k1', types: ['Enceinte'] });
+  const id = m.mouvements[0].id;
+  await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Enceinte', 'Partenaire'], partenaire: 'ONG Alpha', confirme: true, motif: 'oubli' }, { id }), reponse());
+  await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], confirme: true }, { id }), reponse());
+  const c = m.mouvements[0].corrections;
+  assert.strictEqual(c.length, 2);
+  assert.deepStrictEqual([c[0].avant.types, c[0].apres.types, c[0].apres.partenaire, c[0].motif, c[0].par], [['Enceinte'], ['Enceinte', 'Partenaire'], 'ONG Alpha', 'oubli', 'archive@chf.com']);
+  assert.deepStrictEqual([c[1].avant.types, c[1].apres.types, c[1].motif], [['Enceinte', 'Partenaire'], ['Partenaire'], null]);
+  assert.ok(Date.parse(c[0].date) > 0);
+});
