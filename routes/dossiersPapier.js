@@ -76,6 +76,12 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
         const entreesDuJour = await lireToutesLesPages(() => supabase.from('mouvements_dossier_papier').select('id, dossier_id').eq('type', 'entree').eq('annule', false).gte('date', fenetre.debut).lt('date', fenetre.fin).order('date').order('id'));
         for (const m of entreesDuJour) { if (m.dossier_id) { idsForces.add(m.dossier_id); if (!idsDossiers.includes(m.dossier_id)) idsDossiers.push(m.dossier_id); } }
       } catch (e) { if (!tableDossiersPapierAbsente(e)) throw e; }
+      // 09/12 (Esdras : « l'archive veut être indépendante : entrer le nom du patient sans dépendre de la caisse ») : les dossiers CRÉÉS ce jour-là (par l'archive ou ailleurs) apparaissent aussi,
+      // même sans aucun paiement — hors ventes au comptoir (numéro AUTO-…).
+      try {
+        const crees = await lireToutesLesPages(() => supabase.from('dossiers').select('id, numero_dossier').is('fusionne_dans', null).gte('date_creation', fenetre.debut).lt('date_creation', fenetre.fin).order('date_creation').order('id'));
+        for (const d of crees) { if (d.id && !/^AUTO-/i.test(String(d.numero_dossier || ''))) { idsForces.add(d.id); if (!idsDossiers.includes(d.id)) idsDossiers.push(d.id); } }
+      } catch (e) { /* lecture facultative : la liste du jour reste celle d'avant */ }
       const colonnes = await colonnesDossiersLisibles();
       dossiers = await lireParLotsDIds(idsDossiers, lot => supabase.from('dossiers').select(colonnes).in('id', lot).is('fusionne_dans', null).order('id'));
     }

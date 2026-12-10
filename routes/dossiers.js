@@ -189,8 +189,8 @@ app.put('/api/dossiers/:id', async (req, res) => {
     if (!String(numero_dossier).trim()) return res.status(400).json({ error: 'Le numéro de dossier est requis' });
     const { data: actuel } = await supabase.from('dossiers').select('numero_dossier').eq('id', req.params.id).maybeSingle();
     if (!actuel || String(actuel.numero_dossier) !== String(numero_dossier).trim()) {
-      if (!(await aPermission(req.user.id, 'caisse_travailler'))) {
-        return res.status(403).json({ error: "Seule la caisse peut donner ou changer un numéro de dossier.", code: 'NUMERO_RESERVE_CAISSE' });
+      if (!(await aPermission(req.user.id, 'caisse_travailler')) && !(await aPermission(req.user.id, 'dossier_numero_saisir'))) { // 09/12 : la caisse ET l'archive donnent / changent le numéro
+        return res.status(403).json({ error: "Seules la caisse et l'archive peuvent donner ou changer un numéro de dossier.", code: 'NUMERO_RESERVE_CAISSE' });
       }
       const erreurNumero = erreurNumeroDossier(numero_dossier);
       if (erreurNumero) return res.status(400).json({ error: erreurNumero });
