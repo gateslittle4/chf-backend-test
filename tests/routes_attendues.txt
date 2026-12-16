@@ -89,6 +89,7 @@ GET /api/autres-revenus
 POST /api/autres-revenus
 PATCH /api/autres-revenus/:id/annuler
 PATCH /api/paiements/:id/annuler
+PATCH /api/paiements/verifier
 POST /api/episodes/:id/exonerer-creance
 POST /api/credits-anterieurs
 POST /api/credits-anterieurs/:id/supprimer

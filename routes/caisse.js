@@ -565,6 +565,50 @@ app.patch('/api/paiements/:id/annuler', async (req, res) => {
   res.json(data);
 });
 
+// 16/12 (Esdras) : « le comptable veut faire une double vérification des transactions ». Le comptable (droit « transactions_verifier ») marque des transactions comme VÉRIFIÉES (ou retire sa vérification).
+// Règle des deux personnes : on ne vérifie JAMAIS une transaction qu'on a soi-même encaissée (comme pour l'annulation) ; une transaction annulée ne se vérifie pas ; retirer une vérification : seulement
+// la personne qui l'a faite (ou un administrateur). Rien d'autre n'est modifié sur le paiement. Une ligne d'audit par appel. sql/verification_comptable.sql.
+app.patch('/api/paiements/verifier', async (req, res) => {
+  if (!(await aPermission(req.user.id, 'transactions_verifier'))) {
+    return res.status(403).json({ error: "Permission 'transactions_verifier' requise pour vérifier des transactions." });
+  }
+  const corps = req.body || {};
+  const ids = Array.isArray(corps.ids) ? [...new Set(corps.ids.map(String))] : [];
+  if (ids.length === 0) return res.status(400).json({ error: "Aucune transaction à vérifier." });
+  if (ids.length > 500) return res.status(400).json({ error: "500 transactions au maximum par envoi." });
+  if (!ids.every(estUnVraiUuid)) return res.status(400).json({ error: "Identifiant de transaction invalide." });
+  const verifier = corps.verifie !== false; // « verifie: false » = retirer la vérification
+  const { data: lignes, error: erreurLecture } = await supabase.from('paiements').select('id, traite_par_uid, annule, verifie_le, verifie_par_uid, numero_paiement').in('id', ids);
+  if (erreurLecture) return res.status(500).json({ error: erreurLecture.message });
+  const { data: profil } = await supabase.from('users').select('role, active').eq('id', req.user.id).maybeSingle();
+  const estAdmin = !!(profil && profil.role === 'administrateur' && profil.active !== false);
+  const trouvees = new Map((lignes || []).map(l => [l.id, l]));
+  const faites = []; const ignorees = [];
+  for (const id of ids) {
+    const l = trouvees.get(id);
+    if (!l) { ignorees.push({ id, raison: 'introuvable' }); continue; }
+    if (l.annule) { ignorees.push({ id, raison: 'annulée' }); continue; }
+    if (verifier) {
+      if (l.traite_par_uid && l.traite_par_uid === req.user.id) { ignorees.push({ id, raison: 'encaissée par toi-même' }); continue; }
+      if (l.verifie_le) { ignorees.push({ id, raison: 'déjà vérifiée' }); continue; }
+    } else {
+      if (!l.verifie_le) { ignorees.push({ id, raison: 'pas vérifiée' }); continue; }
+      if (l.verifie_par_uid !== req.user.id && !estAdmin) { ignorees.push({ id, raison: 'vérifiée par quelqu\'un d\'autre' }); continue; }
+    }
+    faites.push(id);
+  }
+  if (faites.length > 0) {
+    const maj = verifier
+      ? { verifie_par: req.user.email || req.user.id, verifie_par_uid: req.user.id, verifie_le: new Date().toISOString() }
+      : { verifie_par: null, verifie_par_uid: null, verifie_le: null };
+    const { data: ecrites, error } = await supabase.from('paiements').update(maj).in('id', faites).select();
+    if (error) return res.status(500).json({ error: error.message });
+    if (!ecrites || ecrites.length !== faites.length) return res.status(500).json({ error: "La vérification n'a pas pu être enregistrée sur toutes les transactions. Réessaie." });
+    await enregistrerAuditServeur(req, verifier ? 'paiements_verifies' : 'verification_paiements_retiree', { nombre: faites.length, numeros: faites.slice(0, 50).map(id => (trouvees.get(id) || {}).numero_paiement ?? null), ignorees: ignorees.length });
+  }
+  res.json({ ok: true, verifie: verifier, faites: faites.length, ignorees });
+});
+
 // 24/10 (Esdras) : « Exonérer cette créance » — la direction décide SUR PAPIER de pardonner tout ou partie de la dette d'un patient ; c'est la caisse qui passe l'écriture
 // (même droit que toute exonération : exoneration_accorder, ou demandes_repondre pour la direction). Ligne de paiement en mode « exoneration » de 0 Gdes (aucun argent dans le tiroir),
 // la dette baisse du montant pardonné, sous le verrou par épisode (sql/exoneration_creance.sql). Motif obligatoire (ce que la direction a écrit) + ligne dans le journal d'audit.
