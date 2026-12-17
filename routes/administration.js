@@ -4,6 +4,7 @@
 const crypto = require('crypto');
 const { getAuth } = require('firebase-admin/auth');
 const { genererLienReinitialisation } = require('../utils/lienReinitialisation');
+const { changerMotDePasse } = require('../utils/changementMotDePasse');
 const {
   appliquerMiseAJourPermissions, lireTablePermissions, verifierRoleInvitation, verifierRoleDuLienOuvert, libelleRolePersonnalise,
   refusDeRoleParLaBase, etatBasePourRolesPersonnalises, MESSAGE_ROLE_NON_ACTIVE_INVITE,
@@ -11,7 +12,7 @@ const {
 // CORRECTIF (23/10) : ces trois fonctions n'avaient JAMAIS été importées dans server.js — GET /api/admin/anomalies plantait (ReferenceError) en production. Trouvé par l'analyse faite pour la découpe.
 const { calculerAnomalies, moisDe, moisPrecedent } = require('../utils/anomalies');
 
-module.exports = function monterAdministration(app, { ORIGINE_FRONTEND, ROLES_INVITABLES, aPermission, envoyerCallMeBot, supabase }) { // @enveloppe
+module.exports = function monterAdministration(app, { ORIGINE_FRONTEND, ROLES_INVITABLES, aPermission, enregistrerAuditServeur, envoyerCallMeBot, supabase }) { // @enveloppe
 // Route : création d'un utilisateur par un administrateur (remplace
 // auth.createUserWithEmailAndPassword de Firebase, qui n'a pas d'équivalent sûr côté
 // client avec Supabase — créer un compte via le SDK client déconnecterait
@@ -98,6 +99,13 @@ app.post('/api/admin/generer-lien-reinitialisation', async (req, res) => {
     if (e.code === 'auth/user-not-found') return res.status(404).json({ error: 'Aucun compte avec cet email.' });
     res.status(500).json({ error: e.message });
   }
+});
+
+// 17/12 (Esdras) : l'administrateur pose directement le nouveau mot de passe d'un compte (voir utils/changementMotDePasse.js). Réservé au rôle « administrateur » ; le mot de passe n'est jamais écrit au journal.
+app.post('/api/admin/changer-mot-de-passe', async (req, res) => {
+  const corps = req.body || {};
+  const r = await changerMotDePasse({ auth: getAuth(), supabase, audit: (action, details) => enregistrerAuditServeur(req, action, details), appelantId: req.user.id, cibleUid: corps.uid, motDePasse: corps.motDePasse });
+  res.status(r.statut).json(r.corps);
 });
 
 // Rapport de contrôle des anomalies de caisse (15/10) — voir utils/anomalies.js. RÉSERVÉ AU RÔLE « administrateur » : pas une permission qu'on pourrait donner à un autre
