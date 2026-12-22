@@ -53,4 +53,23 @@ function appliquerHeureAuPaiement(corps, req, maintenant = new Date()) {
   return r;
 }
 
-module.exports = { TOLERANCE_MS, ENTETE_HEURE, ENTETE_REJEU, middlewareHeureServeur, estRejeu, heureDuPaiement, appliquerHeureAuPaiement };
+// 22/12 : même règle pour les POSTES de caisse. Cas réel : poste ouvert hors ligne le 21/12 à 07:58 sur un ordinateur en avance de 2 jours — enregistré au 23/12, il ne contenait
+// aucune vente (toutes « avant » son ouverture) et ne se fermait pas le soir. Un poste ne s'ouvre et ne se ferme jamais dans le futur : on prend alors l'heure du serveur, et l'heure
+// annoncée par l'appareil est gardée (heureAppareilOuverture). En direct, une ouverture annoncée très en retard est corrigée aussi ; au rejeu hors ligne un retard est normal, il est gardé.
+function corrigerOuverturePoste(session, { rejeu = false, maintenant = new Date() } = {}) {
+  const now = maintenant.getTime();
+  const t = Date.parse(session && session.ouvertureISO);
+  const valide = Number.isFinite(t) && t <= now + TOLERANCE_MS && (rejeu || t >= now - TOLERANCE_MS);
+  if (valide) return session;
+  return { ...session, ouvertureISO: new Date(now).toISOString(), ...(Number.isFinite(t) ? { heureAppareilOuverture: new Date(t).toISOString() } : {}) };
+}
+// Modifications d'un poste (fermeture, prolongation…) : seule une heure de FERMETURE dans le futur est ramenée à maintenant ; le reste est inchangé.
+function corrigerFermeturesPoste(maj, maintenant = new Date()) {
+  const now = maintenant.getTime();
+  return (maj || []).map(m => {
+    const t = m && m.champs && m.champs.fermetureISO ? Date.parse(m.champs.fermetureISO) : NaN;
+    return Number.isFinite(t) && t > now + TOLERANCE_MS ? { ...m, champs: { ...m.champs, fermetureISO: new Date(now).toISOString() } } : m;
+  });
+}
+
+module.exports = { corrigerOuverturePoste, corrigerFermeturesPoste, TOLERANCE_MS, ENTETE_HEURE, ENTETE_REJEU, middlewareHeureServeur, estRejeu, heureDuPaiement, appliquerHeureAuPaiement };

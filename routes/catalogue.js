@@ -6,6 +6,7 @@ const {
   appliquerMiseAJourPermissions, lireTablePermissions, verifierRoleInvitation, verifierRoleDuLienOuvert, libelleRolePersonnalise,
   refusDeRoleParLaBase, etatBasePourRolesPersonnalises, MESSAGE_ROLE_NON_ACTIVE_INVITE,
 } = require('../utils/roles');
+const { corrigerOuverturePoste, corrigerFermeturesPoste, estRejeu } = require('../utils/heureServeur');
 
 module.exports = function monterCatalogue(app, { PERMISSIONS_PAR_DEFAUT, aPermission, supabase }) { // @enveloppe
 // Route : récupération du catalogue (médicaments ou actes)
@@ -119,7 +120,8 @@ app.post('/api/catalog/:type/item', async (req, res) => {
     const existant = (ligne?.items || []).find(a => a && a.id === item.id);
     if (existant) return res.status(200).json({ success: true, item: existant, dejaEnregistre: true });
   }
-  const { data, error } = await supabase.rpc('ajouter_article_catalogue', { p_type: type, p_item: item });
+  const aEnregistrer = type === 'sessions_caisse' ? corrigerOuverturePoste(item, { rejeu: estRejeu(req) }) : item; // 22/12 : jamais un poste ouvert dans le futur
+  const { data, error } = await supabase.rpc('ajouter_article_catalogue', { p_type: type, p_item: aEnregistrer });
   if (error) {
     if (error.code === '42883') {
       return res.status(500).json({ error: "La fonction SQL ajouter_article_catalogue n'existe pas encore dans Supabase — colle fonction_champs_catalogue.sql dans le SQL Editor." });
@@ -171,7 +173,8 @@ app.patch('/api/catalog/:type/champs', async (req, res) => {
     const invalide = maj.find(m => m && m.champs && Object.prototype.hasOwnProperty.call(m.champs, 'exonerationMax') && !(Number.isFinite(Number(m.champs.exonerationMax)) && Number(m.champs.exonerationMax) >= 0 && Number(m.champs.exonerationMax) <= 100));
     if (invalide) return res.status(400).json({ error: "Le % d'exonération doit être un nombre entre 0 et 100.", code: 'EXONERATION_MEDICAMENT_INVALIDE' });
   }
-  const { data, error } = await supabase.rpc('definir_champs_catalogue_lot', { p_type: type, p_maj: maj });
+  const majEnregistree = type === 'sessions_caisse' ? corrigerFermeturesPoste(maj) : maj;
+  const { data, error } = await supabase.rpc('definir_champs_catalogue_lot', { p_type: type, p_maj: majEnregistree });
   if (error) {
     if (error.code === '42883') {
       return res.status(500).json({ error: "La fonction SQL definir_champs_catalogue_lot n'existe pas encore dans Supabase — colle fonction_champs_catalogue.sql dans le SQL Editor." });
