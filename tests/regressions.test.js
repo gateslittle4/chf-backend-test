@@ -2283,7 +2283,8 @@ function routeAjoutArticle(catalogues) {
   let gestionnaire;
   const app = { post: (_chemin, fn) => { gestionnaire = fn; } };
   const aPermission = async () => true;
-  new Function('app', 'supabase', 'aPermission', serverSrc.slice(debut, fin))(app, supabase, aPermission);
+  const { corrigerOuverturePoste, estRejeu } = require('../utils/heureServeur'); // 22/12 : jamais un poste ouvert dans le futur
+  new Function('app', 'supabase', 'aPermission', 'corrigerOuverturePoste', 'estRejeu', serverSrc.slice(debut, fin))(app, supabase, aPermission, corrigerOuverturePoste, estRejeu);
   const appeler = async (type, item) => {
     const res = { code: 200, corps: null, status(c) { this.code = c; return this; }, json(b) { this.corps = b; return this; } };
     await gestionnaire({ params: { type }, body: { item }, user: { id: 'u1' } }, res);
