@@ -100,6 +100,44 @@ app.post('/api/admin/generer-lien-reinitialisation', async (req, res) => {
   }
 });
 
+// 22/12 (Esdras : « donne-moi accès pour modifier le mot de passe d'un utilisateur, dans mon compte administrateur ») : l'administrateur CHOISIT le nouveau mot de passe
+// d'un compte (au lieu de seulement générer un lien). Garde-fous : droit utilisateurs_gerer ; modifier le mot de passe d'un ADMINISTRATEUR est réservé à un
+// administrateur (comme la suppression) ; 8 caractères au moins (comme la création) ; les sessions ouvertes de la personne sont fermées (revokeRefreshTokens) ;
+// le journal garde QUI a changé le mot de passe de QUI — jamais le mot de passe lui-même.
+app.post('/api/admin/users/:uid/mot-de-passe', async (req, res) => {
+  if (!(await aPermission(req.user.id, 'utilisateurs_gerer'))) {
+    return res.status(403).json({ error: "Permission 'utilisateurs_gerer' requise." });
+  }
+  const uid = req.params.uid;
+  const motDePasse = req.body && req.body.password;
+  if (typeof motDePasse !== 'string' || motDePasse.length < 8) return res.status(400).json({ error: 'Mot de passe : 8 caractères au moins.' });
+  const { data: cible, error: erreurLecture } = await supabase.from('users').select('id, email, display_name, role').eq('id', uid).maybeSingle();
+  if (erreurLecture) return res.status(500).json({ error: erreurLecture.message });
+  if (!cible) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+  if (cible.role === 'administrateur' && uid !== req.user.id) {
+    const { data: appelant } = await supabase.from('users').select('role').eq('id', req.user.id).maybeSingle();
+    if (!appelant || appelant.role !== 'administrateur') return res.status(403).json({ error: "Seul un administrateur peut changer le mot de passe d'un compte administrateur." });
+  }
+  try {
+    await getAuth().updateUser(uid, { password: motDePasse });
+    if (uid !== req.user.id) await getAuth().revokeRefreshTokens(uid); // ses appareils doivent se reconnecter avec le nouveau mot de passe
+  } catch (e) {
+    if (e.code === 'auth/user-not-found') return res.status(404).json({ error: 'Compte de connexion introuvable.' });
+    if (e.code === 'auth/invalid-password') return res.status(400).json({ error: 'Mot de passe refusé : ' + e.message });
+    return res.status(500).json({ error: e.message });
+  }
+  const { error: erreurAudit } = await supabase.from('audit_log').insert({
+    id: crypto.randomUUID(),
+    action: 'changement_mot_de_passe',
+    effectue_par: req.user.email || req.user.id,
+    effectue_par_uid: req.user.id,
+    details: { utilisateurCible: uid, email: cible.email, nom: cible.display_name, role: cible.role },
+    date: new Date().toISOString(),
+  });
+  if (erreurAudit) console.warn('Audit de changement de mot de passe non enregistré :', erreurAudit.message);
+  res.json({ success: true });
+});
+
 // Rapport de contrôle des anomalies de caisse (15/10) — voir utils/anomalies.js. RÉSERVÉ AU RÔLE « administrateur » : pas une permission qu'on pourrait donner à un autre
 // rôle par l'écran Rôles & permissions, volontairement (Esdras : ce rapport est pour lui seul, pas encore pour la direction).
 app.get('/api/admin/anomalies', async (req, res) => {

@@ -124,6 +124,7 @@ PATCH /api/dossiers-papier/mouvements/:id/corriger
 POST /api/admin/users
 DELETE /api/admin/users/:uid
 POST /api/admin/generer-lien-reinitialisation
+POST /api/admin/users/:uid/mot-de-passe
 GET /api/admin/anomalies
 POST /api/admin/invitations
 GET /api/admin/roles-personnalises/pret
