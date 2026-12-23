@@ -2,12 +2,12 @@
 // chaque jour est indépendant ; « Enceinte » jamais pour un homme ; le partenaire vient de la liste (« Aucun » = privé). Routes de routes/archivageEntrees.js sur une fausse base.
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { validerNouvelleEntree, validerCorrection, fenetrePeriode, rechercheNettoyee, ligneEntree, typesAvecPartenaire } = require('../utils/entreesArchive');
+const { validerNouvelleEntree, validerCorrection, fenetrePeriode, rechercheNettoyee, ligneEntree, typesAvecPartenaire, appliquerGesteType } = require('../utils/entreesArchive');
 const monter = require('../routes/archivageEntrees');
 
 // Fausse base : assez de PostgREST pour ces routes (filtres eq / is / ilike exact / gte / lt / contains / or, insert, update, rpc).
-function fausseBase({ dossiers = [], mouvements = [], sansColonneSexe = false, numeroPropose = '1001' } = {}) {
-  const tables = { dossiers, mouvements_dossier_papier: mouvements };
+function fausseBase({ dossiers = [], mouvements = [], sansColonneSexe = false, numeroPropose = '1001', catalog = [] } = {}) {
+  const tables = { dossiers, mouvements_dossier_papier: mouvements, catalog };
   const appels = [];
   const likeVersRegex = (motif) => new RegExp('^' + String(motif).replace(/\\([\\%_])/g, '\u0000$1').replace(/[.*+?^${}()|[\]]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.').replace(/\u0000(.)/g, (_, c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) + '$', 'i');
   const from = (table) => {
@@ -23,6 +23,7 @@ function fausseBase({ dossiers = [], mouvements = [], sansColonneSexe = false, n
         filtres.push(r => conds.some(f => f(r))); return b;
       },
       insert: (v) => { action = 'insert'; corps = v; return b; }, update: (v) => { action = 'update'; corps = v; return b; },
+      upsert: (v) => { action = 'upsert'; corps = v; return b; },
       run() {
         if (action === 'insert') {
           if (table === 'mouvements_dossier_papier' && sansColonneSexe && 'sexe' in corps) return { data: null, error: { code: '42703', message: 'column sexe does not exist' } };
@@ -31,6 +32,7 @@ function fausseBase({ dossiers = [], mouvements = [], sansColonneSexe = false, n
           const l = { id: (table === 'dossiers' ? 'd' : 'm') + (lignes.length + 1), ...(table === 'mouvements_dossier_papier' ? { date: new Date().toISOString(), annule: false } : {}), ...corps };
           lignes.push(l); appels.push(['insert', table, corps]); return { data: [l], error: null };
         }
+        if (action === 'upsert') { const i = lignes.findIndex(x => x.type === corps.type); if (i >= 0) lignes[i] = { ...lignes[i], ...corps }; else lignes.push({ ...corps }); appels.push(['upsert', table, corps]); return { data: [corps], error: null }; }
         let r = lignes.filter(x => filtres.every(f => f(x)));
         if (action === 'update') { r.forEach(x => Object.assign(x, corps)); appels.push(['update', table, corps]); return { data: r, error: null }; }
         r = [...r].sort((a, z) => String(z.date || '').localeCompare(String(a.date || '')));
@@ -49,7 +51,7 @@ function fausseBase({ dossiers = [], mouvements = [], sansColonneSexe = false, n
     if (nom === 'attribuer_numero_dossier') { const d = dossiers.find(x => x.id === args.p_dossier); d.numero_dossier = args.p_numero; return { data: { numero: args.p_numero }, error: null }; }
     return { data: null, error: { code: '42883' } };
   };
-  return { supabase: { from, rpc }, appels, dossiers, mouvements };
+  return { supabase: { from, rpc }, appels, dossiers, mouvements, catalog };
 }
 
 function routes(options = {}, droits = ['dossier_numero_saisir']) {
@@ -211,4 +213,19 @@ test('Petits outils : période, recherche nettoyée, ligne d\'une ancienne entr�
   assert.strictEqual(rechercheNettoyee('ma,rie(%)'), 'ma rie');
   assert.deepStrictEqual(validerCorrection({}, {}).erreur, 'Rien à corriger.');
   assert.strictEqual(ligneEntree({ id: 'm', types: ['Enceinte'] }, { nom: 'X' }).enceinte, true);
+});
+
+test('Liste des types modifiée un type à la fois (rejouable hors ligne) : deux postes ne s\'écrasent pas ; le dernier type reste ; catalogue_gerer requis', async () => {
+  assert.deepStrictEqual(appliquerGesteType(null, { action: 'ajouter', nom: ' Cartable  Chirurgie ' }).liste, ['Enceinte', 'Partenaire', 'Dossier dans un cartable', 'Dossier néo', 'Cartable Chirurgie']);
+  assert.strictEqual(appliquerGesteType(['Décédé'], { action: 'ajouter', nom: 'decede' }).change, false, 'déjà là (accents, majuscules)');
+  assert.strictEqual(appliquerGesteType(['A'], { action: 'retirer', nom: 'A' }).code, 'DERNIER_TYPE');
+  assert.strictEqual(appliquerGesteType(['A', 'B'], { action: 'retirer', nom: 'C' }).change, false);
+  const { r, catalog } = routes({ catalog: [{ type: 'types_dossier_archive', items: ['Enceinte', 'Dossier néo'] }] }, ['catalogue_gerer']);
+  const poster = async (corps) => { const res = rep(); await r['POST /api/dossiers-papier/types-archive'](req(corps), res); return res; };
+  assert.strictEqual((await poster({ action: 'ajouter', nom: 'Cartable Chirurgie' })).code, 200); // poste 1, rejoué au retour d'internet
+  assert.strictEqual((await poster({ action: 'retirer', nom: 'Dossier néo' })).code, 200);        // poste 2, fait hors ligne de son côté
+  assert.deepStrictEqual(catalog[0].items, ['Enceinte', 'Cartable Chirurgie'], 'les deux gestes sont gardés');
+  assert.strictEqual((await poster({ action: 'ajouter', nom: 'Cartable Chirurgie' })).corps.change, false, 'rejeu : rien de double');
+  const sansDroit = routes({}, ['dossier_numero_saisir']); const res = rep();
+  await sansDroit.r['POST /api/dossiers-papier/types-archive'](req({ action: 'ajouter', nom: 'X' }), res); assert.strictEqual(res.code, 403);
 });
