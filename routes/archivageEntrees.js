@@ -3,11 +3,12 @@
 //  - POST  /api/dossiers-papier/entrees      : nouvelle entrée. Le dossier est retrouvé par son NUMÉRO seulement (jamais par le nom) ; numéro inconnu = nouveau dossier de l'archive ;
 //                                              numéro vide = l'entrée reste SANS numéro (rien n'est inventé ; le dossier interne porte un EN-ATTENTE- jamais affiché). Rejouable hors ligne (local_id, en-tête X-CHF-Rejeu avec l'heure réelle du geste).
 //  - GET   /api/dossiers-papier/entrees      : les entrées, la plus récente d'abord ; du / au (jours d'Haïti), q (nom ou numéro), partenaire ('aucun' ou un nom), type, sans_numero ('1' = entrées sans numéro, pour « À rechercher »), limite, decalage.
+//  - POST  /api/dossiers-papier/types-archive : ajouter ou retirer UN type de la liste (catalogue_gerer) ; rejouable hors ligne, s'applique à la liste du moment.
 //  - PATCH /api/dossiers-papier/entrees/:id  : corriger le nom, le sexe, le partenaire, les types ou la remarque d'une entrée (n'importe quelle date), après confirmation ; la correction s'ajoute à l'historique.
 // L'annulation d'une entrée reste PATCH /api/dossiers-papier/mouvements/:id/annuler (routes/dossiersPapier.js). Les dossiers de la caisse n'apparaissent jamais : seules les entrées comptent.
 // Droits : les mêmes que l'onglet (routes/dossiersPapier.js) — lecture avec dossier_numero_saisir ou direction_voir ; écriture avec dossier_numero_saisir, ou direction_voir AVEC fiche_patient_modifier.
 // Colonne `sexe` de l'entrée : sql/entree_archive_sexe.sql. Tant qu'elle manque, l'entrée est enregistrée sans elle (le sexe du dossier sert alors à l'écran).
-const { validerNouvelleEntree, validerCorrection, fenetrePeriode, rechercheNettoyee, ligneEntree, cleIdentite } = require('../utils/entreesArchive');
+const { validerNouvelleEntree, validerCorrection, fenetrePeriode, rechercheNettoyee, ligneEntree, cleIdentite, appliquerGesteType } = require('../utils/entreesArchive');
 const { fenetreJourHaiti } = require('../utils/suiviDossiersPapier');
 const { jourHaiti } = require('../utils/presence');
 const { numeroProvisoire } = require('../utils/numeroDossier');
@@ -184,5 +185,20 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
     if (!r.data || r.data.length === 0) return res.status(404).json({ error: "Entrée introuvable — rien n'a été modifié." });
     await enregistrerAuditServeur(req, 'entree_archive_corrigee', { dossier_id: avant.dossier_id, mouvement_id: avant.id, date: avant.date, avant: v.avantPhoto, apres: v.apresPhoto, ...(v.motif ? { motif: v.motif } : {}), confirme: true });
     res.json({ success: true, entree: ligneEntree(r.data[0], null) });
+  });
+
+  app.post('/api/dossiers-papier/types-archive', async (req, res) => {
+    if (!(await aPermission(req.user.id, 'catalogue_gerer'))) return res.status(403).json({ error: "Permission 'catalogue_gerer' requise pour changer la liste des types." });
+    const corps = req.body || {};
+    const { data, error } = await supabase.from('catalog').select('items').eq('type', 'types_dossier_archive').maybeSingle();
+    if (error && error.code !== 'PGRST116') return res.status(500).json({ error: error.message });
+    const r = appliquerGesteType(data && data.items, { action: corps.action, nom: corps.nom });
+    if (r.erreur) return res.status(r.code === 'DERNIER_TYPE' ? 409 : 400).json({ error: r.erreur, ...(r.code ? { code: r.code } : {}) });
+    if (r.change) {
+      const ecrit = await supabase.from('catalog').upsert({ type: 'types_dossier_archive', items: r.liste, updated_at: new Date().toISOString() }, { onConflict: 'type' }).select();
+      if (ecrit.error) return res.status(500).json({ error: ecrit.error.message });
+      await enregistrerAuditServeur(req, 'types_dossier_archive_liste', { action: corps.action, nom: String(corps.nom).trim(), apres: r.liste });
+    }
+    res.json({ success: true, types: r.liste, change: r.change });
   });
 };

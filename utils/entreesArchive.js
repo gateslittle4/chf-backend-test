@@ -137,4 +137,26 @@ function cleIdentite({ nom, numero, partenaire }) {
   return [numero, nom, partenaire].map(normaliserIdentite).join('|');
 }
 
-module.exports = { cleIdentite, validerNouvelleEntree, validerCorrection, typesAvecPartenaire, fenetrePeriode, rechercheNettoyee, ligneEntree, estTypeEnceinte, estTypePartenaire };
+// Liste des types de l'archive (catalogue « types_dossier_archive ») modifiée UN type à la fois (23/12, Esdras : « permets de modifier la liste des types sans internet »).
+// Un geste fait hors ligne part dans la file et s'applique au retour d'internet sur la liste DU MOMENT : deux postes qui ajoutent ou retirent des types différents ne s'écrasent pas.
+// Liste jamais enregistrée = les quatre types d'origine. Ajouter un type déjà là, ou retirer un type absent, ne change rien. Le dernier type ne se retire pas.
+const TYPES_ARCHIVE_PAR_DEFAUT = ['Enceinte', 'Partenaire', 'Décédé', 'Dossier dans un cartable', 'Dossier néo']; // même liste de départ que l'app (utils/archivisteDossiers.js)
+function appliquerGesteType(listeActuelle, { action, nom } = {}) {
+  const base = Array.isArray(listeActuelle) && listeActuelle.filter(t => typeof t === 'string' && t.trim()).length ? listeActuelle.filter(t => typeof t === 'string' && t.trim()) : TYPES_ARCHIVE_PAR_DEFAUT.slice();
+  if (action !== 'ajouter' && action !== 'retirer') return { erreur: "L'action est « ajouter » ou « retirer »." };
+  const n = typeof nom === 'string' ? nom.trim().replace(/\s+/g, ' ') : '';
+  if (!n) return { erreur: 'Écris le nom du type.' };
+  if (n.length > 60) return { erreur: 'Le nom est trop long (60 caractères au plus).' };
+  const cle = sansAccent(n);
+  const present = base.find(t => sansAccent(t) === cle);
+  if (action === 'ajouter') {
+    if (present) return { liste: base, change: false };
+    if (base.length >= 30) return { erreur: 'La liste a déjà 30 types.' };
+    return { liste: [...base, n], change: true };
+  }
+  if (!present) return { liste: base, change: false };
+  if (base.length <= 1) return { erreur: 'Garde au moins un type dans la liste : ajoute le nouveau type avant de retirer le dernier.', code: 'DERNIER_TYPE' };
+  return { liste: base.filter(t => t !== present), change: true };
+}
+
+module.exports = { TYPES_ARCHIVE_PAR_DEFAUT, appliquerGesteType, cleIdentite, validerNouvelleEntree, validerCorrection, typesAvecPartenaire, fenetrePeriode, rechercheNettoyee, ligneEntree, estTypeEnceinte, estTypePartenaire };
