@@ -1,4 +1,4 @@
-// tests/archivage_entrees.test.js — Archivage en deux onglets (23/12, Esdras) : une entrée = ce que l'archiviste tape ce jour-là ; le dossier est retrouvé par son NUMÉRO, jamais par le nom ;
+// tests/archivage_entrees.test.js — Archivage en deux onglets (23/12, Esdras) : une entrée = ce que l'archiviste tape ce jour-là ; le dossier papier est retrouvé par son NUMÉRO ; une entrée se reconnaît au nom + numéro + partenaire + jour ensemble ;
 // chaque jour est indépendant ; « Enceinte » jamais pour un homme ; le partenaire vient de la liste (« Aucun » = privé). Routes de routes/archivageEntrees.js sur une fausse base.
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -28,7 +28,7 @@ function fausseBase({ dossiers = [], mouvements = [], sansColonneSexe = false, n
           if (table === 'mouvements_dossier_papier' && sansColonneSexe && 'sexe' in corps) return { data: null, error: { code: '42703', message: 'column sexe does not exist' } };
           if (table === 'dossiers' && corps.numero_dossier && lignes.some(d => String(d.numero_dossier).toLowerCase() === String(corps.numero_dossier).toLowerCase())) return { data: null, error: { code: '23505', message: 'doublon' } };
           if (corps.local_id && lignes.some(x => x.local_id === corps.local_id)) return { data: null, error: { code: '23505', message: 'doublon' } };
-          const l = { id: (table === 'dossiers' ? 'd' : 'm') + (lignes.length + 1), ...(table === 'mouvements_dossier_papier' ? { date: '2026-12-23T15:00:00.000Z', annule: false } : {}), ...corps };
+          const l = { id: (table === 'dossiers' ? 'd' : 'm') + (lignes.length + 1), ...(table === 'mouvements_dossier_papier' ? { date: new Date().toISOString(), annule: false } : {}), ...corps };
           lignes.push(l); appels.push(['insert', table, corps]); return { data: [l], error: null };
         }
         let r = lignes.filter(x => filtres.every(f => f(x)));
@@ -86,10 +86,24 @@ test('Nouvelle entrée : numéro connu = rattachée à CE dossier, avec ce que l
   assert.strictEqual(audit[0].action, 'dossier_papier_entree');
 });
 
-test('Chaque jour est indépendant : le même dossier peut entrer deux fois ; un rejeu (même local_id) n\'ajoute rien', async () => {
+test('Chaque jour est indépendant : le même dossier peut entrer un autre jour ; un rejeu (même local_id) n\'ajoute rien', async () => {
+  const hier = new Date(Date.now() - 36 * 3600 * 1000).toISOString();
+  const { r, mouvements } = routes({ dossiers: [{ id: 'd1', nom: 'Marie Joseph', numero_dossier: '123', sexe: 'F' }], mouvements: [{ id: 'm0', dossier_id: 'd1', type: 'entree', annule: false, date: hier, nom_dossier: 'Marie Joseph', numero_dossier: '123', partenaire: null }] });
+  for (const id of ['L1', 'L1']) { const res = rep(); await r['POST /api/dossiers-papier/entrees'](req({ numero_dossier: '123', nom: 'Marie Joseph', sexe: 'F', local_id: id }), res); assert.ok([200, 201].includes(res.code), JSON.stringify(res.corps)); }
+  assert.strictEqual(mouvements.length, 2, 'hier + aujourd\'hui, le rejeu n\'ajoute rien');
+});
+
+test('Doublon du jour : même nom + même numéro + même partenaire le même jour = refusé ; un seul des trois différent = autre entrée', async () => {
   const { r, mouvements } = routes({ dossiers: [{ id: 'd1', nom: 'Marie Joseph', numero_dossier: '123', sexe: 'F' }] });
-  for (const id of ['L1', 'L2', 'L2']) { const res = rep(); await r['POST /api/dossiers-papier/entrees'](req({ numero_dossier: '123', nom: 'Marie Joseph', sexe: 'F', local_id: id }), res); assert.ok([200, 201].includes(res.code)); }
-  assert.strictEqual(mouvements.length, 2);
+  const poster = async (corps) => { const res = rep(); await r['POST /api/dossiers-papier/entrees'](req({ numero_dossier: '123', sexe: 'F', ...corps }), res); return res; };
+  assert.strictEqual((await poster({ nom: 'Marie Joseph', partenaire: 'MSF-France', local_id: 'A' })).code, 201);
+  const doublon = await poster({ nom: '  marie   JOSÉPH ', partenaire: 'MSF-France', local_id: 'B' });
+  assert.strictEqual(doublon.code, 409); assert.strictEqual(doublon.corps.code, 'DOUBLON_DU_JOUR');
+  assert.strictEqual((await poster({ nom: 'Marie Joseph', partenaire: 'ALIMA', local_id: 'C' })).code, 201, 'autre partenaire');
+  assert.strictEqual((await poster({ nom: 'Marie Josephine', partenaire: 'MSF-France', local_id: 'D' })).code, 201, 'autre nom');
+  assert.strictEqual((await poster({ nom: 'Marie Joseph', local_id: 'E' })).code, 201, 'privé');
+  mouvements[0].annule = true;
+  assert.strictEqual((await poster({ nom: 'Marie Joseph', partenaire: 'MSF-France', local_id: 'F' })).code, 201, 'une entrée annulée ne bloque pas');
 });
 
 test('Même nom, numéros différents : deux personnes distinctes, jamais réunies par le nom', async () => {

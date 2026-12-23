@@ -109,4 +109,11 @@ function ligneEntree(m, dossier) {
   };
 }
 
-module.exports = { validerNouvelleEntree, validerCorrection, typesAvecPartenaire, fenetrePeriode, rechercheNettoyee, ligneEntree, estTypeEnceinte, estTypePartenaire };
+// Ce qui reconnaît une entrée (Esdras, 23/12) : le nom, le numéro, le partenaire et le jour ENSEMBLE, jamais le numéro seul.
+// Même nom + même numéro + même partenaire le même jour = doublon ; il suffit qu'un des trois diffère pour que ce soit une autre entrée.
+const normaliserIdentite = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+function cleIdentite({ nom, numero, partenaire }) {
+  return [numero, nom, partenaire].map(normaliserIdentite).join('|');
+}
+
+module.exports = { cleIdentite, validerNouvelleEntree, validerCorrection, typesAvecPartenaire, fenetrePeriode, rechercheNettoyee, ligneEntree, estTypeEnceinte, estTypePartenaire };

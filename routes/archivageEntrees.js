@@ -7,7 +7,9 @@
 // L'annulation d'une entrée reste PATCH /api/dossiers-papier/mouvements/:id/annuler (routes/dossiersPapier.js). Les dossiers de la caisse n'apparaissent jamais : seules les entrées comptent.
 // Droits : les mêmes que l'onglet (routes/dossiersPapier.js) — lecture avec dossier_numero_saisir ou direction_voir ; écriture avec dossier_numero_saisir, ou direction_voir AVEC fiche_patient_modifier.
 // Colonne `sexe` de l'entrée : sql/entree_archive_sexe.sql. Tant qu'elle manque, l'entrée est enregistrée sans elle (le sexe du dossier sert alors à l'écran).
-const { validerNouvelleEntree, validerCorrection, fenetrePeriode, rechercheNettoyee, ligneEntree } = require('../utils/entreesArchive');
+const { validerNouvelleEntree, validerCorrection, fenetrePeriode, rechercheNettoyee, ligneEntree, cleIdentite } = require('../utils/entreesArchive');
+const { fenetreJourHaiti } = require('../utils/suiviDossiersPapier');
+const { jourHaiti } = require('../utils/presence');
 const { numeroProvisoire } = require('../utils/numeroDossier');
 const { estRejeu, heureDuPaiement } = require('../utils/heureServeur');
 
@@ -87,6 +89,15 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
         if (!(h.details && h.details.heure_inconnue)) ligne.date = h.date;
       }
       const photo = { types, partenaire, nom_dossier: nom, numero_dossier: dossier.numero_dossier || null };
+      if (!dossierCree) { // doublon du jour : même nom, même numéro, même partenaire, même jour (une entrée annulée ne compte pas)
+        const jour = fenetreJourHaiti(jourHaiti(Date.parse(ligne.date || new Date().toISOString())));
+        if (jour) {
+          const { data: duJour, error: errJour } = await supabase.from('mouvements_dossier_papier').select('*').eq('dossier_id', dossier.id).eq('type', 'entree').eq('annule', false).gte('date', jour.debut).lt('date', jour.fin);
+          const cle = cleIdentite({ nom, numero: photo.numero_dossier, partenaire });
+          const deja = !errJour && (duJour || []).find(m => cleIdentite({ nom: m.nom_dossier || dossier.nom, numero: m.numero_dossier || dossier.numero_dossier, partenaire: m.partenaire }) === cle);
+          if (deja) return res.status(409).json({ code: 'DOUBLON_DU_JOUR', error: `Déjà entré ce jour-là : ${nom}, N° ${photo.numero_dossier || ''}, ${partenaire || 'privé'}.`, entree: ligneEntree(deja, dossier) });
+        }
+      }
       let r = await supabase.from('mouvements_dossier_papier').insert({ ...ligne, ...photo, sexe }).select().single();
       if (r.error && r.error.code === '42703') r = await supabase.from('mouvements_dossier_papier').insert({ ...ligne, ...photo }).select().single(); // colonne sexe pas encore créée
       if (r.error && r.error.code === '42703') r = await supabase.from('mouvements_dossier_papier').insert(ligne).select().single(); // colonnes de la photo pas encore créées
