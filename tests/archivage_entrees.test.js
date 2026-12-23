@@ -67,7 +67,7 @@ test('Validation : nom, sexe obligatoires ; « Enceinte » refusé pour un homme
   assert.match(validerNouvelleEntree({ nom: 'Jean', sexe: 'M', types: ['Enceinte'] }).erreur, /homme/);
   assert.match(validerNouvelleEntree({ nom: 'Jean', sexe: 'M', numero_dossier: 'EN-ATTENTE-12' }).erreur, /réservé/);
   const v = validerNouvelleEntree({ nom: '  marie   joseph ', sexe: 'F', numero_dossier: ' 123 ', types: ['Enceinte'], partenaire: 'ALIMA' }).valeurs;
-  assert.deepStrictEqual(v, { numero: '123', nom: 'Marie Joseph', sexe: 'F', types: ['Enceinte', 'Partenaire'], partenaire: 'ALIMA' });
+  assert.deepStrictEqual(v, { numero: '123', nom: 'Marie Joseph', sexe: 'F', types: ['Enceinte', 'Partenaire'], partenaire: 'ALIMA', remarque: null });
   assert.deepStrictEqual(validerNouvelleEntree({ nom: 'Marie', sexe: 'F', types: ['Partenaire', 'Dossier néo'], partenaire: null }).valeurs.types, ['Dossier néo']);
   assert.deepStrictEqual(typesAvecPartenaire(['Partenaire ONG'], 'MSF'), ['Partenaire ONG']);
 });
@@ -84,6 +84,16 @@ test('Nouvelle entrée : numéro connu = rattachée à CE dossier, avec ce que l
   assert.strictEqual(res.corps.dossier_cree, false);
   assert.strictEqual(res.corps.entree.enceinte, true);
   assert.strictEqual(audit[0].action, 'dossier_papier_entree');
+});
+
+test('Remarque libre (« d c d », lieu dans l\'archive…) : gardée dans la colonne note, renvoyée, corrigeable', async () => {
+  assert.match(validerNouvelleEntree({ nom: 'Marie', sexe: 'F', remarque: 'x'.repeat(301) }).erreur, /remarque/);
+  const { r, mouvements } = routes({ dossiers: [{ id: 'd1', nom: 'Marie Joseph', numero_dossier: '123', sexe: 'F' }] });
+  const res = rep(); await r['POST /api/dossiers-papier/entrees'](req({ numero_dossier: '123', nom: 'Marie Joseph', sexe: 'F', remarque: '  d c d  ', types: ['Décédé'] }), res);
+  assert.strictEqual(res.code, 201); assert.strictEqual(mouvements[0].note, 'd c d'); assert.strictEqual(res.corps.entree.remarque, 'd c d');
+  assert.deepStrictEqual(mouvements[0].types, ['Décédé']);
+  const v = validerCorrection({ remarque: '' }, mouvements[0]);
+  assert.strictEqual(v.colonnes.note, null); assert.strictEqual(v.avantPhoto.remarque, 'd c d');
 });
 
 test('Chaque jour est indépendant : le même dossier peut entrer un autre jour ; un rejeu (même local_id) n\'ajoute rien', async () => {

@@ -17,6 +17,14 @@ const estTypePartenaire = (nom) => sansAccent(nom).includes('partenaire');
 // Corps d'une nouvelle entrée : { numero_dossier?, nom, sexe: 'M'|'F', types?, partenaire? }. Renvoie { erreur } ou { valeurs: { numero, nom, sexe, types, partenaire } }.
 // numero vide = l'archive donne le prochain numéro de la suite commune. « Enceinte » est refusé pour un homme. Un partenaire choisi ajoute le type « Partenaire » s'il manque, et
 // le type « Partenaire » sans partenaire nommé est retiré (la liste du formulaire commence par « Aucun (privé) »).
+// Remarque libre de l'archiviste (23/12, Esdras : ce qu'il note dans le cahier, « d c d », etc.), gardée dans la colonne note. null si vide ; false si trop longue.
+function remarqueValide(r) {
+  if (r === undefined || r === null) return null;
+  if (typeof r !== 'string') return false;
+  const t = r.trim().replace(/\s+/g, ' ');
+  if (!t) return null;
+  return t.length > 300 ? false : t;
+}
 function validerNouvelleEntree(corps) {
   const c = corps && typeof corps === 'object' ? corps : {};
   if (typeof c.nom !== 'string' || !c.nom.trim()) return { erreur: 'Écris le nom du patient.' };
@@ -36,7 +44,9 @@ function validerNouvelleEntree(corps) {
   if (partenaire === false) return { erreur: 'Le partenaire est un nom de 1 à 100 caractères.' };
   const typesFinals = typesAvecPartenaire(types, partenaire || null);
   if (c.sexe === 'M' && typesFinals.some(estTypeEnceinte)) return { erreur: '« Enceinte » ne peut pas être choisi pour un homme.' };
-  return { valeurs: { numero, nom, sexe: c.sexe, types: typesFinals, partenaire: partenaire || null } };
+  const remarque = remarqueValide(c.remarque);
+  if (remarque === false) return { erreur: 'La remarque est trop longue (300 caractères au plus).' };
+  return { valeurs: { numero, nom, sexe: c.sexe, types: typesFinals, partenaire: partenaire || null, remarque } };
 }
 
 // Le type « Partenaire » suit le partenaire choisi : présent s'il y a un partenaire, absent sinon.
@@ -73,11 +83,16 @@ function validerCorrection(corps, avant) {
     if (!brut) return { erreur: 'Les types sont une liste de 30 noms au plus (1 à 60 caractères chacun).' };
     colonnes.types = typesAvecPartenaire(brut, partenaire);
   }
+  if (c.remarque !== undefined) {
+    const r = remarqueValide(c.remarque);
+    if (r === false) return { erreur: 'La remarque est trop longue (300 caractères au plus).' };
+    colonnes.note = r;
+  }
   if (Object.keys(colonnes).length === 0) return { erreur: 'Rien à corriger.' };
   const sexeFinal = colonnes.sexe !== undefined ? colonnes.sexe : (avant && avant.sexe) || null;
   const typesFinals = colonnes.types !== undefined ? colonnes.types : (Array.isArray(avant && avant.types) ? avant.types : []);
   if (sexeFinal === 'M' && typesFinals.some(estTypeEnceinte)) return { erreur: '« Enceinte » ne peut pas être choisi pour un homme.' };
-  const photo = (l) => ({ nom: (l && l.nom_dossier) || null, sexe: (l && l.sexe) || null, types: Array.isArray(l && l.types) ? l.types : null, partenaire: (l && l.partenaire) || null });
+  const photo = (l) => ({ nom: (l && l.nom_dossier) || null, sexe: (l && l.sexe) || null, types: Array.isArray(l && l.types) ? l.types : null, partenaire: (l && l.partenaire) || null, remarque: (l && l.note) || null });
   const motif = typeof c.motif === 'string' && c.motif.trim() ? c.motif.trim().slice(0, 300) : null;
   return { colonnes, avantPhoto: photo(avant), apresPhoto: photo({ ...avant, ...colonnes }), motif };
 }
@@ -110,7 +125,7 @@ function ligneEntree(m, dossier) {
   return {
     id: m.id, dossier_id: m.dossier_id, date: m.date, par: m.par || null, local_id: m.local_id || null,
     nom: m.nom_dossier || d.nom || '', numero: numeroAffiche(m, d), sexe: m.sexe || d.sexe || null,
-    types, partenaire: m.partenaire || null, enceinte: types.some(estTypeEnceinte),
+    types, partenaire: m.partenaire || null, enceinte: types.some(estTypeEnceinte), remarque: m.note || null,
     corrections: Array.isArray(m.corrections) ? m.corrections : [],
   };
 }

@@ -3,7 +3,7 @@
 //  - POST  /api/dossiers-papier/entrees      : nouvelle entrée. Le dossier est retrouvé par son NUMÉRO seulement (jamais par le nom) ; numéro inconnu = nouveau dossier de l'archive ;
 //                                              numéro vide = l'entrée reste SANS numéro (rien n'est inventé ; le dossier interne porte un EN-ATTENTE- jamais affiché). Rejouable hors ligne (local_id, en-tête X-CHF-Rejeu avec l'heure réelle du geste).
 //  - GET   /api/dossiers-papier/entrees      : les entrées, la plus récente d'abord ; du / au (jours d'Haïti), q (nom ou numéro), partenaire ('aucun' ou un nom), type, sans_numero ('1' = entrées sans numéro, pour « À rechercher »), limite, decalage.
-//  - PATCH /api/dossiers-papier/entrees/:id  : corriger le nom, le sexe, le partenaire ou les types d'une entrée (n'importe quelle date), après confirmation ; la correction s'ajoute à l'historique.
+//  - PATCH /api/dossiers-papier/entrees/:id  : corriger le nom, le sexe, le partenaire, les types ou la remarque d'une entrée (n'importe quelle date), après confirmation ; la correction s'ajoute à l'historique.
 // L'annulation d'une entrée reste PATCH /api/dossiers-papier/mouvements/:id/annuler (routes/dossiersPapier.js). Les dossiers de la caisse n'apparaissent jamais : seules les entrées comptent.
 // Droits : les mêmes que l'onglet (routes/dossiersPapier.js) — lecture avec dossier_numero_saisir ou direction_voir ; écriture avec dossier_numero_saisir, ou direction_voir AVEC fiche_patient_modifier.
 // Colonne `sexe` de l'entrée : sql/entree_archive_sexe.sql. Tant qu'elle manque, l'entrée est enregistrée sans elle (le sexe du dossier sert alors à l'écran).
@@ -59,7 +59,7 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
     if (!(await peutEcrire(req.user.id))) return res.status(403).json({ error: MESSAGE_LECTURE_SEULE });
     const v = validerNouvelleEntree(req.body);
     if (v.erreur) return res.status(400).json({ error: v.erreur });
-    const { numero, nom, sexe, types, partenaire } = v.valeurs;
+    const { numero, nom, sexe, types, partenaire, remarque } = v.valeurs;
     const localId = typeof req.body.local_id === 'string' && req.body.local_id.trim() ? req.body.local_id.trim().slice(0, 100) : null;
     try {
       if (localId) { // rejeu d'une entrée déjà enregistrée (hors ligne, double envoi) : rien de nouveau
@@ -93,7 +93,7 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
       } else if (!dossier.sexe) {
         try { await supabase.from('dossiers').update({ sexe }).eq('id', dossier.id).select('id'); } catch (_) { /* best-effort : le sexe reste de toute façon sur l'entrée */ }
       }
-      const ligne = { dossier_id: dossier.id, type: 'entree', par: req.user.email || req.user.id, par_uid: req.user.id, local_id: localId };
+      const ligne = { dossier_id: dossier.id, type: 'entree', note: remarque, par: req.user.email || req.user.id, par_uid: req.user.id, local_id: localId };
       if (dateRejeu) ligne.date = dateRejeu;
       const photo = { types, partenaire, nom_dossier: nom, numero_dossier: numero ? (dossier.numero_dossier || numero) : null }; // sans numéro tapé : rien (le dossier porte un EN-ATTENTE- interne, jamais affiché)
       if (numero && !dossierCree) {
