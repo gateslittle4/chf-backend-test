@@ -121,6 +121,9 @@ PATCH /api/dossiers-papier/mouvements/:id/annuler
 PATCH /api/dossiers-papier/dossiers/:id
 PATCH /api/dossiers-papier/dossiers/:id/types
 PATCH /api/dossiers-papier/mouvements/:id/corriger
+POST /api/dossiers-papier/entrees
+GET /api/dossiers-papier/entrees
+PATCH /api/dossiers-papier/entrees/:id
 POST /api/admin/users
 DELETE /api/admin/users/:uid
 POST /api/admin/generer-lien-reinitialisation
