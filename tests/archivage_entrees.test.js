@@ -216,7 +216,7 @@ test('Petits outils : période, recherche nettoyée, ligne d\'une ancienne entr�
 });
 
 test('Liste des types modifiée un type à la fois (rejouable hors ligne) : deux postes ne s\'écrasent pas ; le dernier type reste ; catalogue_gerer requis', async () => {
-  assert.deepStrictEqual(appliquerGesteType(null, { action: 'ajouter', nom: ' Cartable  Chirurgie ' }).liste, ['Enceinte', 'Partenaire', 'Dossier dans un cartable', 'Dossier néo', 'Cartable Chirurgie']);
+  assert.deepStrictEqual(appliquerGesteType(null, { action: 'ajouter', nom: ' Cartable  Chirurgie ' }).liste, ['Enceinte', 'Partenaire', 'Décédé', 'Dossier dans un cartable', 'Dossier néo', 'Cartable Chirurgie']);
   assert.strictEqual(appliquerGesteType(['Décédé'], { action: 'ajouter', nom: 'decede' }).change, false, 'déjà là (accents, majuscules)');
   assert.strictEqual(appliquerGesteType(['A'], { action: 'retirer', nom: 'A' }).code, 'DERNIER_TYPE');
   assert.strictEqual(appliquerGesteType(['A', 'B'], { action: 'retirer', nom: 'C' }).change, false);

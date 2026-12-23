@@ -140,7 +140,7 @@ function cleIdentite({ nom, numero, partenaire }) {
 // Liste des types de l'archive (catalogue « types_dossier_archive ») modifiée UN type à la fois (23/12, Esdras : « permets de modifier la liste des types sans internet »).
 // Un geste fait hors ligne part dans la file et s'applique au retour d'internet sur la liste DU MOMENT : deux postes qui ajoutent ou retirent des types différents ne s'écrasent pas.
 // Liste jamais enregistrée = les quatre types d'origine. Ajouter un type déjà là, ou retirer un type absent, ne change rien. Le dernier type ne se retire pas.
-const TYPES_ARCHIVE_PAR_DEFAUT = ['Enceinte', 'Partenaire', 'Dossier dans un cartable', 'Dossier néo'];
+const TYPES_ARCHIVE_PAR_DEFAUT = ['Enceinte', 'Partenaire', 'Décédé', 'Dossier dans un cartable', 'Dossier néo']; // même liste de départ que l'app (utils/archivisteDossiers.js)
 function appliquerGesteType(listeActuelle, { action, nom } = {}) {
   const base = Array.isArray(listeActuelle) && listeActuelle.filter(t => typeof t === 'string' && t.trim()).length ? listeActuelle.filter(t => typeof t === 'string' && t.trim()) : TYPES_ARCHIVE_PAR_DEFAUT.slice();
   if (action !== 'ajouter' && action !== 'retirer') return { erreur: "L'action est « ajouter » ou « retirer »." };
