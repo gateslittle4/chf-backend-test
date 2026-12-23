@@ -82,7 +82,7 @@ test("une date passée s'annule seulement APRÈS confirmation (l'archiviste peut
 
 test("corriger les types d'une entrée passée : l'archiviste le peut APRÈS confirmation, motif facultatif ; avant / après dans le journal ; sans droit : refus", async () => {
   const m = monter();
-  await entrer(m, { local_id: 'e1', types: ['Enceinte'] });
+  await entrer(m, { local_id: 'e1', types: ['Enceinte'] }); await entrer(m, { local_id: 'e2', types: ['Enceinte'] }); // la 1re devient une date passée
   const id = m.mouvements[0].id;
   const sansConfirmation = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'] }, { id }), sansConfirmation);
   assert.strictEqual(sansConfirmation.code, 409); assert.strictEqual(sansConfirmation.corps.code, 'CONFIRMATION_REQUISE');
@@ -125,7 +125,7 @@ test("partenaire choisi dans la liste : gardé sur le dossier ET sur la visite e
 
 test("une correction S'AJOUTE à l'historique de l'entrée (qui, quand, avant → après, motif) ; l'ancienne valeur reste visible ; les corrections s'empilent", async () => {
   const m = monter();
-  await entrer(m, { local_id: 'k1', types: ['Enceinte'] });
+  await entrer(m, { local_id: 'k1', types: ['Enceinte'] }); await entrer(m, { local_id: 'k2' });
   const id = m.mouvements[0].id;
   await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Enceinte', 'Partenaire'], partenaire: 'ONG Alpha', confirme: true, motif: 'oubli' }, { id }), reponse());
   await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], confirme: true }, { id }), reponse());
@@ -134,4 +134,32 @@ test("une correction S'AJOUTE à l'historique de l'entrée (qui, quand, avant �
   assert.deepStrictEqual([c[0].avant.types, c[0].apres.types, c[0].apres.partenaire, c[0].motif, c[0].par], [['Enceinte'], ['Enceinte', 'Partenaire'], 'ONG Alpha', 'oubli', 'archive@chf.com']);
   assert.deepStrictEqual([c[1].avant.types, c[1].apres.types, c[1].motif], [['Enceinte', 'Partenaire'], ['Partenaire'], null]);
   assert.ok(Date.parse(c[0].date) > 0);
+});
+
+test("23/12 (remarque de Codex, PR 242) : l'entrée EN COURS ne se corrige pas par « Corriger » (409, rien ne change) : elle change par les types de la ligne ; une entrée annulée plus récente ne compte pas", async () => {
+  const m = monter();
+  await entrer(m, { local_id: 'q1', types: ['Enceinte'] });
+  const seule = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], confirme: true }, { id: m.mouvements[0].id }), seule);
+  assert.strictEqual(seule.code, 409); assert.strictEqual(seule.corps.code, 'ENTREE_EN_COURS');
+  assert.deepStrictEqual(m.mouvements[0].types, ['Enceinte']); assert.strictEqual(m.audit.filter(a => a.action === 'entree_archive_corrigee').length, 0);
+  await entrer(m, { local_id: 'q2' });
+  const courante = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], confirme: true }, { id: m.mouvements[1].id }), courante);
+  assert.strictEqual(courante.code, 409, 'la dernière entrée reste celle en cours');
+  const passee = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], confirme: true }, { id: m.mouvements[0].id }), passee);
+  assert.strictEqual(passee.code, 200);
+  m.mouvements[1].annule = true; // la plus récente annulée : la 1re redevient l'entrée en cours
+  const apresAnnulation = reponse(); await m.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Enceinte'], confirme: true }, { id: m.mouvements[0].id }), apresAnnulation);
+  assert.strictEqual(apresAnnulation.code, 409);
+});
+
+test("23/12 (remarque de Codex, PR 237) : direction_voir seul (PDG, visiteur) ne change ni les types de la ligne ni une date passée", async () => {
+  const m = monter();
+  await entrer(m, { local_id: 'r1', types: ['Enceinte'] }); await entrer(m, { local_id: 'r2', types: ['Enceinte'] });
+  const pdg = monter({ droits: ['direction_voir'] });
+  pdg.mouvements.push(...m.mouvements.map(x => ({ ...x })));
+  const types = reponse(); await pdg.routes['PATCH /api/dossiers-papier/dossiers/:id/types'](requete({ types: ['Partenaire'] }, { id: 'd1' }), types);
+  const corrige = reponse(); await pdg.routes['PATCH /api/dossiers-papier/mouvements/:id/corriger'](requete({ types: ['Partenaire'], confirme: true }, { id: pdg.mouvements[0].id }), corrige);
+  assert.deepStrictEqual([types.code, corrige.code], [403, 403]);
+  assert.deepStrictEqual(pdg.dossiers[0].types_archive, ['Enceinte']); assert.deepStrictEqual(pdg.mouvements.map(x => x.types), [['Enceinte'], ['Enceinte']]);
+  assert.strictEqual(pdg.audit.length, 0);
 });
