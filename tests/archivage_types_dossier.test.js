@@ -9,6 +9,10 @@ const marqueFin = "res.json({ success: true, types_archive: types, ...(partenair
 const fin = source.indexOf(marqueFin, debut) + marqueFin.length;
 assert.ok(debut > 0 && fin > debut + marqueFin.length, 'route introuvable dans le serveur');
 const code = source.slice(debut, fin);
+// La garde d'écriture de l'archivage, prise telle quelle dans le serveur (23/12 : lecture seule pour direction_voir sans fiche_patient_modifier).
+const debutGarde = source.indexOf('const MESSAGE_LECTURE_SEULE_ARCHIVE');
+const gardeEcriture = source.slice(debutGarde, source.indexOf('\n', source.indexOf('const peutModifierLArchive')) + 1);
+assert.ok(debutGarde > 0 && /peutModifierLArchive/.test(gardeEcriture), 'garde d\'écriture introuvable');
 
 function monter({ droits = ['dossier_numero_saisir'], colonneAbsente = false } = {}) {
   const routes = {}; const audit = [];
@@ -25,7 +29,7 @@ function monter({ droits = ['dossier_numero_saisir'], colonneAbsente = false } =
   } };
   const aPermission = async (_u, cle) => droits.includes(cle);
   const enregistrerAuditServeur = async (_r, action, d) => { audit.push({ action, d }); };
-  new Function('app', 'supabase', 'peutSuivreLesDossiersPapier', 'enregistrerAuditServeur', 'partenaireValide', code)(app, supabase, async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || (await aPermission(uid, 'direction_voir')), enregistrerAuditServeur, require('../utils/validationsArchivage').partenaireValide);
+  new Function('app', 'supabase', 'aPermission', 'enregistrerAuditServeur', 'partenaireValide', gardeEcriture + code)(app, supabase, aPermission, enregistrerAuditServeur, require('../utils/validationsArchivage').partenaireValide);
   return { route: routes['PATCH /api/dossiers-papier/dossiers/:id/types'], dossiers, audit };
 }
 const reponse = () => { const r = { code: 200 }; r.status = (c) => { r.code = c; return r; }; r.json = (b) => { r.corps = b; return r; }; return r; };

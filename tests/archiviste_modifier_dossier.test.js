@@ -7,6 +7,10 @@ const marqueFin = 'res.json({ success: true, dossier: resultat });\n});';
 const fin = source.indexOf(marqueFin, debut) + marqueFin.length;
 assert.ok(debut > 0 && fin > debut + marqueFin.length, 'route introuvable dans le serveur');
 const code = source.slice(debut, fin);
+// La garde d'écriture de l'archivage, prise telle quelle dans le serveur (23/12 : lecture seule pour direction_voir sans fiche_patient_modifier).
+const debutGarde = source.indexOf('const MESSAGE_LECTURE_SEULE_ARCHIVE');
+const gardeEcriture = source.slice(debutGarde, source.indexOf('\n', source.indexOf('const peutModifierLArchive')) + 1);
+assert.ok(debutGarde > 0 && /peutModifierLArchive/.test(gardeEcriture), 'garde d\'écriture introuvable');
 const { formaterNomPropre } = require('../utils/dossiers');
 const { erreurNumeroDossier } = require('../utils/numeroDossier');
 const { anciensNomsApresRenommage } = require('../utils/naissance');
@@ -33,8 +37,8 @@ function monter({ droits = ['dossier_numero_saisir'], dossiers = [{ id: 'd1', no
   };
   const aPermission = async (_u, cle) => droits.includes(cle);
   const enregistrerAuditServeur = async (_r, action, d) => { audit.push({ action, d }); };
-  new Function('app', 'supabase', 'aPermission', 'enregistrerAuditServeur', 'peutSuivreLesDossiersPapier', 'formaterNomPropre', 'erreurNumeroDossier', 'anciensNomsApresRenommage', code)(
-    app, supabase, aPermission, enregistrerAuditServeur, async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || (await aPermission(uid, 'direction_voir')), formaterNomPropre, erreurNumeroDossier, anciensNomsApresRenommage);
+  new Function('app', 'supabase', 'aPermission', 'enregistrerAuditServeur', 'formaterNomPropre', 'erreurNumeroDossier', 'anciensNomsApresRenommage', gardeEcriture + code)(
+    app, supabase, aPermission, enregistrerAuditServeur, formaterNomPropre, erreurNumeroDossier, anciensNomsApresRenommage);
   return { route: routes['PATCH /api/dossiers-papier/dossiers/:id'], dossiers, audit, rpc };
 }
 const reponse = () => { const r = { code: 200 }; r.status = (c) => { r.code = c; return r; }; r.json = (b) => { r.corps = b; return r; }; return r; };
@@ -82,8 +86,19 @@ test("refus : sans droit (403), corps vide, nom vide, numéro réservé, dossier
   assert.strictEqual(m.dossiers[0].nom, 'Marie Joseph');
 });
 
-test("la direction (direction_voir) peut aussi, comme pour les coches", async () => {
-  const m = monter({ droits: ['direction_voir'] }); const res = reponse();
+test("la direction (direction_voir + fiche_patient_modifier) peut aussi, comme pour les coches", async () => {
+  const m = monter({ droits: ['direction_voir', 'fiche_patient_modifier'] }); const res = reponse();
   await m.route(requete({ nom: 'Paul Jacques' }, 'd2'), res);
   assert.strictEqual(res.code, 200);
+});
+
+test("23/12 (remarque de Codex, PR 237) : un compte en lecture seule (PDG, visiteur : direction_voir sans fiche_patient_modifier) ne change ni le numéro ni le nom", async () => {
+  for (const droits of [['direction_voir'], ['direction_voir', 'fiche_patient_voir', 'audit_voir', 'analytics_voir']]) {
+    const m = monter({ droits }); const res = reponse();
+    await m.route(requete({ nom: 'Autre Nom', numero_dossier: '9999' }), res);
+    assert.strictEqual(res.code, 403);
+    assert.match(res.corps.error, /lecture seule/);
+    assert.deepStrictEqual([m.dossiers[0].nom, m.dossiers[0].numero_dossier], ['Marie Joseph', '1001'], 'rien ne change');
+    assert.strictEqual(m.rpc.length, 0); assert.strictEqual(m.audit.length, 0);
+  }
 });

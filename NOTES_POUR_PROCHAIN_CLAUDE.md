@@ -1,3 +1,8 @@
+# 🗄️ ARCHIVAGE : LECTURE SEULE ET CORRECTION (23/12, remarques de Codex sur les PR 237 et 242 de chf-app2)
+- `peutModifierLArchive` (routes/dossiersPapier.js) = dossier_numero_saisir, ou direction_voir AVEC fiche_patient_modifier. Exigé sur les 5 routes d'écriture (POST mouvements, annuler, PATCH dossier numéro/nom, PATCH types, corriger). La lecture garde `peutSuivreLesDossiersPapier`. Le PDG (direction_voir seul) lit sans écrire.
+- PATCH /api/dossiers-papier/mouvements/:id/corriger refuse l'entrée en cours (409 ENTREE_EN_COURS) : seule une entrée suivie d'une entrée plus récente non annulée se corrige.
+- Aucun SQL. Les tests prennent la garde telle quelle dans le serveur (`gardeEcriture`).
+
 # 🔄 ONGLET LOTS : « DOSSIER COMPLET » ET « DERNIÈRE MODIFICATION PAR » (14/10, version chf-demo2)
 # 🗂️ server.js DÉCOUPÉ EN routes/*.js (23/10, Esdras : « découpe server.js »)
 - `server.js` (≈ 750 lignes) = configuration, sécurité (jeton, limites, idempotence), lecteurs partagés et le « MONTAGE DES ROUTES ». Les routes sont dans `routes/<domaine>.js` (13 fichiers) : `module.exports = function monterX(app, { dépendances }) { …texte des routes inchangé… }`. Les dépendances partagées sont injectées par `contexte` (server.js).

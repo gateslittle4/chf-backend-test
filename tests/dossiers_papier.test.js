@@ -81,6 +81,21 @@ test('Refus : sans droit (403), type invalide, dossier absent ou inconnu', async
   assert.strictEqual(mouvements.length, 0);
 });
 
+test("23/12 (remarque de Codex, PR 237) : direction_voir seul (PDG, visiteur) LIT l'archivage mais n'y écrit rien : ni coche, ni annulation (types et correction : archivage_dates_figees.test.js)", async () => {
+  const lecture = monter({ droits: ['direction_voir'], mouvements: [{ id: 'm1', dossier_id: 'd1', type: 'entree', annule: false, date: '2026-11-28T14:00:00.000Z' }] });
+  const lu = reponse(); await lecture.routes['GET /api/dossiers-papier/mouvements'](requete(), lu);
+  assert.strictEqual(lu.code, 200);
+  const coche = reponse(); await lecture.routes['POST /api/dossiers-papier/mouvements'](requete({ dossier_id: 'd1', type: 'entree', local_id: 'z1' }), coche);
+  const annule = reponse(); await lecture.routes['PATCH /api/dossiers-papier/mouvements/:id/annuler'](requete({}, { id: 'm1' }), annule);
+  assert.deepStrictEqual([coche.code, annule.code], [403, 403]);
+  assert.strictEqual(lecture.mouvements.length, 1); assert.strictEqual(lecture.mouvements[0].annule, false);
+  assert.strictEqual(lecture.audit.length, 0);
+  // la direction qui modifie les fiches (direction, administrateur) garde le droit d'écrire
+  const direction = monter({ droits: ['direction_voir', 'fiche_patient_modifier'] });
+  const ok = reponse(); await direction.routes['POST /api/dossiers-papier/mouvements'](requete({ dossier_id: 'd1', type: 'entree', local_id: 'z2' }), ok);
+  assert.strictEqual(ok.code, 201);
+});
+
 test('La direction (direction_voir) a aussi le droit ; la lecture ne renvoie pas les mouvements annulés', async () => {
   const { routes } = monter({ droits: ['direction_voir'], mouvements: [{ id: 'a', dossier_id: 'd1', type: 'entree', annule: false }, { id: 'b', dossier_id: 'd1', type: 'sortie', annule: true }] });
   const res = reponse(); await routes['GET /api/dossiers-papier/mouvements'](requete(), res);

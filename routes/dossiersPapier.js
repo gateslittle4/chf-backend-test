@@ -17,6 +17,10 @@ const { typesValides, partenaireValide } = require('../utils/validationsArchivag
 module.exports = function monterDossiersPapier(app, { aPermission, enregistrerAuditServeur, lireParLotsDIds, lireToutesLesPages, supabase }) { // @enveloppe
 const tableDossiersPapierAbsente = (e) => /mouvements_dossier_papier/.test(String(e && e.message)) && /does not exist|schema cache|relation/.test(String(e && e.message));
 const peutSuivreLesDossiersPapier = async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || (await aPermission(uid, 'direction_voir'));
+// 23/12 (remarque de Codex sur la PR 237) : direction_voir est un droit de LECTURE. Le PDG (et le visiteur) l'ont sans aucun droit d'écriture : ils voient l'onglet, mais n'y changent rien
+// (crayon numéro/nom, coches, types, corrections). Écrire demande le droit de l'archiviste (dossier_numero_saisir), ou direction_voir AVEC fiche_patient_modifier (direction, administrateur).
+const MESSAGE_LECTURE_SEULE_ARCHIVE = "Ce compte voit l'archivage en lecture seule : il faut le droit 'dossier_numero_saisir', ou 'direction_voir' avec 'fiche_patient_modifier'.";
+const peutModifierLArchive = async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || ((await aPermission(uid, 'direction_voir')) && (await aPermission(uid, 'fiche_patient_modifier')));
 // Colonnes lues sur les dossiers, de la plus complète à la plus simple : tant qu'un script SQL n'est pas collé, la colonne manque (42703) et on retombe sur la lecture d'avant.
 // Le résultat est gardé 60 s : une fois le script collé, la colonne est prise en compte dans la minute.
 const COLONNES_DOSSIERS = ['id, nom, numero_dossier, sexe, mere_dossier_id, types_archive, partenaire_archive', 'id, nom, numero_dossier, sexe, mere_dossier_id, types_archive', 'id, nom, numero_dossier, sexe, mere_dossier_id', 'id, nom, numero_dossier'];
@@ -109,7 +113,7 @@ app.get('/api/dossiers-papier/suivi', async (req, res) => {
   }
 });
 app.post('/api/dossiers-papier/mouvements', async (req, res) => {
-  if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  if (!(await peutModifierLArchive(req.user.id))) return res.status(403).json({ error: MESSAGE_LECTURE_SEULE_ARCHIVE });
   const dossierId = typeof req.body.dossier_id === 'string' ? req.body.dossier_id.trim() : '';
   const type = req.body.type;
   if (!dossierId || dossierId.length > 100) return res.status(400).json({ error: 'dossier_id requis.' });
@@ -151,7 +155,7 @@ app.post('/api/dossiers-papier/mouvements', async (req, res) => {
   res.status(201).json({ success: true, mouvement: data });
 });
 app.patch('/api/dossiers-papier/mouvements/:id/annuler', async (req, res) => {
-  if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  if (!(await peutModifierLArchive(req.user.id))) return res.status(403).json({ error: MESSAGE_LECTURE_SEULE_ARCHIVE });
   // 09/12 : un mouvement d'une date PASSÉE (suivi d'une entrée plus récente) ne s'annule pas par un simple clic : l'archiviste peut le faire, mais APRÈS confirmation (confirme: true) ;
   // le motif est facultatif, et la trace reste dans le journal.
   const motifAnnulation = typeof (req.body && req.body.motif) === 'string' ? req.body.motif.trim() : '';
@@ -178,7 +182,7 @@ app.patch('/api/dossiers-papier/mouvements/:id/annuler', async (req, res) => {
 // POST /api/dossiers/:id/numero (unicité, 409 si déjà pris) et est fait EN PREMIER : s'il est refusé, rien n'a changé. Le nom est mis en forme comme partout (majuscules) et l'ancien
 // nom est gardé dans anciens_noms. Les deux gestes sont écrits dans le journal d'audit.
 app.patch('/api/dossiers-papier/dossiers/:id', async (req, res) => {
-  if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  if (!(await peutModifierLArchive(req.user.id))) return res.status(403).json({ error: MESSAGE_LECTURE_SEULE_ARCHIVE });
   const corps = req.body && typeof req.body === 'object' ? req.body : {};
   const veutNumero = corps.numero_dossier !== undefined;
   const veutNom = corps.nom !== undefined;
@@ -232,7 +236,7 @@ app.patch('/api/dossiers-papier/dossiers/:id', async (req, res) => {
 // plusieurs types possibles à la fois. Le tableau complet est remplacé (un tableau vide = « aucun type », différent de « jamais choisi » = pré-remplissage automatique à l'écran).
 // Tant que sql/types_archive_dossiers.sql n'est pas collé : 503 avec la consigne.
 app.patch('/api/dossiers-papier/dossiers/:id/types', async (req, res) => {
-  if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  if (!(await peutModifierLArchive(req.user.id))) return res.status(403).json({ error: MESSAGE_LECTURE_SEULE_ARCHIVE });
   const brut = req.body && req.body.types;
   if (!Array.isArray(brut) || brut.length > 30) return res.status(400).json({ error: 'types doit être une liste de 30 noms au plus.' });
   const types = [];
@@ -264,7 +268,7 @@ app.patch('/api/dossiers-papier/dossiers/:id/types', async (req, res) => {
 });
 // 09/12 : corriger les types / le partenaire d'une entrée DÉJÀ PASSÉE — l'archiviste le peut, après confirmation (confirme: true) ; le motif est facultatif ; l'ancienne valeur reste dans le journal d'audit.
 app.patch('/api/dossiers-papier/mouvements/:id/corriger', async (req, res) => {
-  if (!(await peutSuivreLesDossiersPapier(req.user.id))) return res.status(403).json({ error: "Permission 'dossier_numero_saisir' ou 'direction_voir' requise." });
+  if (!(await peutModifierLArchive(req.user.id))) return res.status(403).json({ error: MESSAGE_LECTURE_SEULE_ARCHIVE });
   if (!req.body || req.body.confirme !== true) return res.status(409).json({ error: "C'est une date passée : confirme pour la corriger.", code: 'CONFIRMATION_REQUISE' });
   const types = typesValides(req.body && req.body.types);
   if (!types) return res.status(400).json({ error: 'types doit être une liste de 30 noms au plus (1 à 60 caractères chacun).' });
@@ -274,6 +278,14 @@ app.patch('/api/dossiers-papier/mouvements/:id/corriger', async (req, res) => {
   const { data: avant, error: erreurLecture } = await supabase.from('mouvements_dossier_papier').select('*').eq('id', req.params.id).maybeSingle();
   if (erreurLecture) return res.status(tableDossiersPapierAbsente(erreurLecture) ? 503 : 500).json({ error: erreurLecture.message });
   if (!avant || avant.annule === true || avant.type !== 'entree') return res.status(404).json({ error: 'Entrée introuvable, ou annulée.' });
+  // 23/12 (remarque de Codex sur la PR 242) : seules les entrées PASSÉES se corrigent ici. La visite EN COURS (dernière entrée non annulée) change avec les boutons de type et la liste
+  // des partenaires de la ligne (PATCH /api/dossiers-papier/dossiers/:id/types), qui mettent aussi le dossier à jour.
+  {
+    const { data: entrees, error: erreurEntrees } = await supabase.from('mouvements_dossier_papier').select('id, date, type, annule').eq('dossier_id', avant.dossier_id).eq('type', 'entree');
+    if (erreurEntrees) return res.status(500).json({ error: erreurEntrees.message });
+    const plusRecente = (entrees || []).some(e => e && e.annule !== true && e.id !== avant.id && Date.parse(e.date) > Date.parse(avant.date));
+    if (!plusRecente) return res.status(409).json({ error: "C'est l'entrée en cours : change ses types et son partenaire directement sur la ligne du dossier.", code: 'ENTREE_EN_COURS' });
+  }
   // 09/12 : la correction S'AJOUTE à l'historique de l'entrée (qui, quand, avant → après, motif) ; l'ancienne valeur reste visible. Colonne `corrections` absente (SQL pas collé) : la correction est faite quand même, notée au journal d'audit seulement.
   const colonnesCorrigees = partenaireCorrige === undefined ? { types } : { types, partenaire: partenaireCorrige };
   const correction = { date: new Date().toISOString(), par: req.user.email || req.user.id, avant: { types: Array.isArray(avant.types) ? avant.types : null, partenaire: avant.partenaire || null }, apres: { types, partenaire: partenaireCorrige === undefined ? (avant.partenaire || null) : partenaireCorrige }, motif: motif || null };
