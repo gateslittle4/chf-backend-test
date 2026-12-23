@@ -98,12 +98,18 @@ function rechercheNettoyee(q) {
 }
 
 // Une ligne de l'écran : ce que l'archiviste a tapé ce jour-là ; pour une ancienne entrée (avant le 09/12, sans photo), ce que dit le dossier.
+// Le numéro affiché : celui tapé ce jour-là. Une entrée faite sans numéro reste sans numéro ; un numéro provisoire EN-ATTENTE- n'est jamais montré.
+function numeroAffiche(m, d) {
+  const aPhoto = typeof m.nom_dossier === 'string' && m.nom_dossier !== '';
+  const n = aPhoto ? m.numero_dossier : (m.numero_dossier || d.numero_dossier);
+  return n && !String(n).toUpperCase().startsWith('EN-ATTENTE-') ? n : null;
+}
 function ligneEntree(m, dossier) {
   const d = dossier || {};
   const types = Array.isArray(m.types) ? m.types : [];
   return {
     id: m.id, dossier_id: m.dossier_id, date: m.date, par: m.par || null, local_id: m.local_id || null,
-    nom: m.nom_dossier || d.nom || '', numero: m.numero_dossier || d.numero_dossier || null, sexe: m.sexe || d.sexe || null,
+    nom: m.nom_dossier || d.nom || '', numero: numeroAffiche(m, d), sexe: m.sexe || d.sexe || null,
     types, partenaire: m.partenaire || null, enceinte: types.some(estTypeEnceinte),
     corrections: Array.isArray(m.corrections) ? m.corrections : [],
   };

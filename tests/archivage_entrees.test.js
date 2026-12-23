@@ -117,14 +117,21 @@ test('Même nom, numéros différents : deux personnes distinctes, jamais réuni
   assert.strictEqual(res.corps.dossier_cree, true);
 });
 
-test('Numéro vide : l\'archive donne le prochain numéro de la suite commune', async () => {
-  const { r, dossiers, mouvements } = routes({ numeroPropose: '2050' });
-  const res = rep();
-  await r['POST /api/dossiers-papier/entrees'](req({ nom: 'Paul Pierre', sexe: 'M' }), res);
+test('Numéro vide : l\'entrée reste sans numéro, aucun numéro n\'est donné à la place de l\'archiviste ; doublon = même nom + partenaire + jour, sans numéro', async () => {
+  const { r, mouvements, appels } = routes({ numeroPropose: '2050' });
+  const poster = async (corps) => { const res = rep(); await r['POST /api/dossiers-papier/entrees'](req({ sexe: 'M', ...corps }), res); return res; };
+  const res = await poster({ nom: 'Paul Pierre', local_id: 'A' });
   assert.strictEqual(res.code, 201);
-  assert.strictEqual(dossiers[0].numero_dossier, '2050');
-  assert.strictEqual(mouvements[0].numero_dossier, '2050');
-  assert.strictEqual(res.corps.dossier.numero_dossier, '2050');
+  assert.strictEqual(mouvements[0].numero_dossier, null);
+  assert.strictEqual(res.corps.entree.numero, null, 'le numéro provisoire interne n\'est jamais montré');
+  assert.ok(!appels.some(a => a[0] === 'rpc'), 'aucun numéro automatique demandé');
+  const doublon = await poster({ nom: 'paul  PIERRE', local_id: 'B' });
+  assert.strictEqual(doublon.code, 409); assert.match(doublon.corps.error, /sans numéro/);
+  assert.strictEqual((await poster({ nom: 'Paul Pierre', partenaire: 'ALIMA', local_id: 'C' })).code, 201, 'autre partenaire');
+  assert.strictEqual((await poster({ nom: 'Paul Pierre', numero_dossier: '77', local_id: 'D' })).code, 201, 'avec un numéro : autre entrée');
+  assert.strictEqual(mouvements.length, 3);
+  const liste = rep(); await r['GET /api/dossiers-papier/entrees'](req({}, { sans_numero: '1' }), liste);
+  assert.deepStrictEqual(liste.corps.entrees.map(e => e.nom).sort(), ['Paul Pierre', 'Paul Pierre'], '« À rechercher » : seulement les entrées sans numéro');
 });
 
 test('Hors ligne : l\'heure réelle du geste est gardée au rejeu ; sans la colonne sexe, l\'entrée est quand même enregistrée', async () => {

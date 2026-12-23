@@ -1,8 +1,8 @@
 // routes/archivageEntrees.js — Archivage en deux onglets (23/12, Esdras : « un onglet où ajouter les dossiers d'aujourd'hui, et un autre où chercher des dossiers déjà existants, classés par date d'entrée »).
 // Une entrée = ce que l'archiviste tape ce jour-là (numéro, nom, sexe, partenaire, enceinte, autres types), enregistrée avec l'heure du serveur. Règles : voir utils/entreesArchive.js.
 //  - POST  /api/dossiers-papier/entrees      : nouvelle entrée. Le dossier est retrouvé par son NUMÉRO seulement (jamais par le nom) ; numéro inconnu = nouveau dossier de l'archive ;
-//                                              numéro vide = l'archive donne le prochain numéro. Rejouable hors ligne (local_id, en-tête X-CHF-Rejeu avec l'heure réelle du geste).
-//  - GET   /api/dossiers-papier/entrees      : les entrées, la plus récente d'abord ; du / au (jours d'Haïti), q (nom ou numéro), partenaire ('aucun' ou un nom), type, limite, decalage.
+//                                              numéro vide = l'entrée reste SANS numéro (rien n'est inventé ; le dossier interne porte un EN-ATTENTE- jamais affiché). Rejouable hors ligne (local_id, en-tête X-CHF-Rejeu avec l'heure réelle du geste).
+//  - GET   /api/dossiers-papier/entrees      : les entrées, la plus récente d'abord ; du / au (jours d'Haïti), q (nom ou numéro), partenaire ('aucun' ou un nom), type, sans_numero ('1' = entrées sans numéro, pour « À rechercher »), limite, decalage.
 //  - PATCH /api/dossiers-papier/entrees/:id  : corriger le nom, le sexe, le partenaire ou les types d'une entrée (n'importe quelle date), après confirmation ; la correction s'ajoute à l'historique.
 // L'annulation d'une entrée reste PATCH /api/dossiers-papier/mouvements/:id/annuler (routes/dossiersPapier.js). Les dossiers de la caisse n'apparaissent jamais : seules les entrées comptent.
 // Droits : les mêmes que l'onglet (routes/dossiersPapier.js) — lecture avec dossier_numero_saisir ou direction_voir ; écriture avec dossier_numero_saisir, ou direction_voir AVEC fiche_patient_modifier.
@@ -41,17 +41,19 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
     return { data: null, error: { code: '42703', message: 'Colonnes des dossiers absentes.' } };
   }
 
-  // L'archive donne le prochain numéro (même suite que la caisse). Un échec laisse le dossier « en attente de numéro » : l'entrée est quand même gardée.
-  async function donnerNumeroAutomatique(dossier) {
-    for (let essai = 0; essai < 2; essai++) {
-      const propose = await supabase.rpc('numero_dossier_propose');
-      if (propose.error || !propose.data) return { dossier, numeroEnAttente: true };
-      const r = await supabase.rpc('attribuer_numero_dossier', { p_dossier: dossier.id, p_numero: String(propose.data) });
-      if (!r.error) return { dossier: { ...dossier, numero_dossier: (r.data && r.data.numero) || String(propose.data) }, numeroEnAttente: false };
-      if (r.error.code !== 'CHF32') return { dossier, numeroEnAttente: true }; // CHF32 = pris entre-temps par une autre caisse : un nouvel essai
-    }
-    return { dossier, numeroEnAttente: true };
+  // Doublon du jour (Esdras, 23/12) : même nom + même numéro + même partenaire, le même jour d'Haïti, entrée non annulée.
+  // Avec un numéro : parmi les entrées de ce dossier. Sans numéro : parmi les entrées du jour restées sans numéro.
+  async function doublonDuJour({ dossier, numero, nom, partenaire, dateIso }) {
+    const jour = fenetreJourHaiti(jourHaiti(Date.parse(dateIso || new Date().toISOString())));
+    if (!jour) return null;
+    let q = supabase.from('mouvements_dossier_papier').select('*').eq('type', 'entree').eq('annule', false).gte('date', jour.debut).lt('date', jour.fin);
+    q = dossier ? q.eq('dossier_id', dossier.id) : q.is('numero_dossier', null);
+    const { data, error } = await q;
+    if (error) return null; // colonnes de la photo absentes, etc. : on ne bloque pas
+    const cle = cleIdentite({ nom, numero, partenaire });
+    return (data || []).find(m => cleIdentite({ nom: m.nom_dossier || (dossier && dossier.nom), numero: dossier ? (m.numero_dossier || dossier.numero_dossier) : '', partenaire: m.partenaire }) === cle) || null;
   }
+  const reponseDoublon = (res, deja, dossier, { nom, numero, partenaire }) => res.status(409).json({ code: 'DOUBLON_DU_JOUR', error: `Déjà entré ce jour-là : ${nom}, ${numero ? `N° ${numero}` : 'sans numéro'}, ${partenaire || 'privé'}.`, entree: ligneEntree(deja, dossier) });
 
   app.post('/api/dossiers-papier/entrees', async (req, res) => {
     if (!(await peutEcrire(req.user.id))) return res.status(403).json({ error: MESSAGE_LECTURE_SEULE });
@@ -65,8 +67,17 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
         if (error && tableAbsente(error)) return res.status(503).json({ error: MESSAGE_SQL });
         if (deja) return res.status(200).json({ success: true, deja_enregistre: true, entree: ligneEntree(deja, null) });
       }
+      let dateRejeu = null;
+      if (estRejeu(req) && req.body.date) { // geste fait hors ligne : son heure réelle, jamais dans le futur (même règle que les paiements)
+        const h = heureDuPaiement({ dateClient: req.body.date, rejeu: true });
+        if (!(h.details && h.details.heure_inconnue)) dateRejeu = h.date;
+      }
+      if (!numero) { // pas de numéro tapé : l'entrée reste SANS numéro (Esdras, 23/12), l'archive n'en invente pas
+        const deja = await doublonDuJour({ dossier: null, numero: '', nom, partenaire, dateIso: dateRejeu });
+        if (deja) return reponseDoublon(res, deja, null, { nom, numero: '', partenaire });
+      }
       let dossier = numero ? await dossierParNumero(numero) : null;
-      let dossierCree = false; let numeroEnAttente = false;
+      let dossierCree = false;
       if (!dossier && localId) { // dossier créé par un premier envoi de CETTE entrée, qui n'est pas allé jusqu'au bout
         const { data } = await supabase.from('dossiers').select('id, nom, numero_dossier, sexe').eq('local_id', `${localId}:dossier`).maybeSingle();
         if (data) dossier = data;
@@ -78,25 +89,16 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
           if (!dossier) return res.status(r.error.code === '23505' ? 409 : 500).json({ error: r.error.code === '23505' ? `Le numéro ${numero || ''} est déjà pris.` : r.error.message });
         } else {
           dossier = r.data; dossierCree = true;
-          if (!numero) ({ dossier, numeroEnAttente } = await donnerNumeroAutomatique(dossier));
         }
       } else if (!dossier.sexe) {
         try { await supabase.from('dossiers').update({ sexe }).eq('id', dossier.id).select('id'); } catch (_) { /* best-effort : le sexe reste de toute façon sur l'entrée */ }
       }
       const ligne = { dossier_id: dossier.id, type: 'entree', par: req.user.email || req.user.id, par_uid: req.user.id, local_id: localId };
-      if (estRejeu(req) && req.body.date) { // geste fait hors ligne : son heure réelle, jamais dans le futur (même règle que les paiements)
-        const h = heureDuPaiement({ dateClient: req.body.date, rejeu: true });
-        if (!(h.details && h.details.heure_inconnue)) ligne.date = h.date;
-      }
-      const photo = { types, partenaire, nom_dossier: nom, numero_dossier: dossier.numero_dossier || null };
-      if (!dossierCree) { // doublon du jour : même nom, même numéro, même partenaire, même jour (une entrée annulée ne compte pas)
-        const jour = fenetreJourHaiti(jourHaiti(Date.parse(ligne.date || new Date().toISOString())));
-        if (jour) {
-          const { data: duJour, error: errJour } = await supabase.from('mouvements_dossier_papier').select('*').eq('dossier_id', dossier.id).eq('type', 'entree').eq('annule', false).gte('date', jour.debut).lt('date', jour.fin);
-          const cle = cleIdentite({ nom, numero: photo.numero_dossier, partenaire });
-          const deja = !errJour && (duJour || []).find(m => cleIdentite({ nom: m.nom_dossier || dossier.nom, numero: m.numero_dossier || dossier.numero_dossier, partenaire: m.partenaire }) === cle);
-          if (deja) return res.status(409).json({ code: 'DOUBLON_DU_JOUR', error: `Déjà entré ce jour-là : ${nom}, N° ${photo.numero_dossier || ''}, ${partenaire || 'privé'}.`, entree: ligneEntree(deja, dossier) });
-        }
+      if (dateRejeu) ligne.date = dateRejeu;
+      const photo = { types, partenaire, nom_dossier: nom, numero_dossier: numero ? (dossier.numero_dossier || numero) : null }; // sans numéro tapé : rien (le dossier porte un EN-ATTENTE- interne, jamais affiché)
+      if (numero && !dossierCree) {
+        const deja = await doublonDuJour({ dossier, numero: photo.numero_dossier, nom, partenaire, dateIso: dateRejeu });
+        if (deja) return reponseDoublon(res, deja, dossier, { nom, numero: photo.numero_dossier, partenaire });
       }
       let r = await supabase.from('mouvements_dossier_papier').insert({ ...ligne, ...photo, sexe }).select().single();
       if (r.error && r.error.code === '42703') r = await supabase.from('mouvements_dossier_papier').insert({ ...ligne, ...photo }).select().single(); // colonne sexe pas encore créée
@@ -110,7 +112,7 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
         return res.status(500).json({ error: r.error.message });
       }
       await enregistrerAuditServeur(req, 'dossier_papier_entree', { dossier_id: dossier.id, nom, numero_dossier: dossier.numero_dossier || null, mouvement_id: r.data.id, ...(dossierCree ? { dossier_cree: true } : {}) });
-      res.status(201).json({ success: true, entree: ligneEntree({ sexe, ...r.data }, dossier), dossier: { id: dossier.id, nom: dossier.nom, numero_dossier: dossier.numero_dossier || null }, dossier_cree: dossierCree, ...(numeroEnAttente ? { numero_en_attente: true } : {}) });
+      res.status(201).json({ success: true, entree: ligneEntree({ sexe, ...r.data }, dossier), dossier: { id: dossier.id, nom: dossier.nom, numero_dossier: dossier.numero_dossier || null }, dossier_cree: dossierCree });
     } catch (e) {
       if (tableAbsente(e)) return res.status(503).json({ error: MESSAGE_SQL });
       res.status(500).json({ error: (e && e.message) || 'Erreur.' });
@@ -139,6 +141,7 @@ module.exports = function monterArchivageEntrees(app, { aPermission, enregistrer
       let requete = supabase.from('mouvements_dossier_papier').select('*').eq('type', 'entree').eq('annule', false);
       if (periode.debut) requete = requete.gte('date', periode.debut);
       if (periode.fin) requete = requete.lt('date', periode.fin);
+      if (req.query.sans_numero === '1') requete = requete.is('numero_dossier', null); // « À rechercher » : entrées écrites sans numéro (l'app retire les bébés)
       if (partenaire === 'aucun') requete = requete.is('partenaire', null);
       else if (partenaire) requete = requete.eq('partenaire', partenaire);
       if (type) requete = requete.contains('types', [type]);
