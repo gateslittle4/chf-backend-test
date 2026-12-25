@@ -37,7 +37,9 @@ function limiteHabituelle(session, heures = HEURE_FIN) {
   if (!Number.isFinite(ouverture)) return null;
   const p = partiesHaiti(ouverture);
   let fin = instantHaiti(p.an, p.mois, p.jour, heureFin);
-  if (fin <= ouverture) { const demain = partiesHaiti(fin + 36 * 3600 * 1000); fin = instantHaiti(demain.an, demain.mois, demain.jour, heureFin); }
+  // 25/12 : ouvert APRÈS l'heure de fin du jour (ex. poste Jour ouvert à 18:25, fin 17h) → l'heure de fin du LENDEMAIN (date d'Haïti + 1 jour). Avant : « + 36 h » sautait un jour
+  // dès que l'heure de fin était l'après-midi (17h + 36 h = le surlendemain 5h → fermeture le surlendemain 17h, ~47 h après l'ouverture). Cas réel : poste ouvert le 23/12 à 18:25, resté ouvert jusqu'au 25/12 17h.
+  if (fin <= ouverture) { const d = new Date(Date.UTC(p.an, p.mois - 1, p.jour + 1)); fin = instantHaiti(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), heureFin); }
   return fin;
 }
 
