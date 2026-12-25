@@ -217,3 +217,15 @@ test('Lecture des opérations impossible (table en panne) → la limite, jamais 
   const r = await dateDeFermeture(futur, SESSION_ESTHERLINE, Date.parse('2026-11-30T22:00:00Z'), MAINTENANT_INCIDENT);
   assert.strictEqual(r.fermeture, MAINTENANT_INCIDENT, 'plafonné à maintenant');
 });
+
+// 25/12 — cas réel : poste Jour ouvert le 23/12 à 18:25 (Haïti), fin du Jour réglée à 17h. Avant : limite le 25/12 17h (« + 36 h » sautait un jour). Attendu : le lendemain 24/12 17h.
+test("Poste Jour ouvert APRÈS l'heure de fin : fermé à l'heure de fin du LENDEMAIN, pas du surlendemain", () => {
+  const ouvertLeSoir = { poste: 'jour', statut: 'ouverte', ouvertureISO: '2026-12-23T23:25:21.556Z' };
+  assert.strictEqual(iso(limiteHabituelle(ouvertLeSoir, { jour: 17, nuit: 9 })), '2026-12-24T22:00:00.000Z', '24/12 17h Haïti');
+  assert.strictEqual(iso(limiteHabituelle(ouvertLeSoir)), '2026-12-24T21:00:00.000Z', 'réglage d\'origine 16h : 24/12 16h Haïti');
+  assert.strictEqual(iso(limiteHabituelle({ poste: 'jour', ouvertureISO: '2026-12-31T23:00:00Z' }, { jour: 17, nuit: 9 })), '2027-01-01T22:00:00.000Z', 'passage d\'année');
+  assert.strictEqual(iso(limiteHabituelle({ poste: 'jour', ouvertureISO: '2026-11-30T21:00:39Z' }, { jour: 16, nuit: 8 })), '2026-12-01T21:00:00.000Z', 'ouvert à 16:00:39 → le lendemain 16h');
+  assert.strictEqual(iso(limiteHabituelle({ poste: 'nuit', ouvertureISO: '2026-12-23T23:25:21.556Z' }, { jour: 17, nuit: 9 })), '2026-12-24T14:00:00.000Z', 'la nuit ne change pas');
+  // Le 25/12 à 8h, ce poste est désormais à fermer (il ne l'était qu'à partir du 25/12 17h avant).
+  assert.strictEqual(sessionsAFermer([ouvertLeSoir], new Date('2026-12-25T13:00:00Z').getTime(), { jour: 17, nuit: 9 }).length, 1);
+});
