@@ -752,6 +752,7 @@ require('./routes/partenaires')(app, contexte);
 require('./routes/stock')(app, contexte);
 require('./routes/dossiersPapier')(app, contexte);
 require('./routes/archivageEntrees')(app, contexte); // 23/12 : Archivage en deux onglets (entrées du jour, recherche par date d'entrée)
+require('./routes/lotsFiches')(app, contexte); // 30/12 : Archivage, onglet « Fiches par lot »
 require('./routes/administration')(app, contexte);
 require('./routes/sauvegarde')(app, contexte);
 

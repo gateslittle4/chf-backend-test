@@ -258,10 +258,10 @@ test("copie B2 : protocole natif (autorisation → bucket par nom → URL d'envo
   assert.match(serverSrc, /révocable seule/i, 'la clé B2 limitée à un bucket reste documentée');
 });
 
-test("câblage : les 24 tables sauvegardées incluent compteurs, doublons_ignores, migrations_appliquees, autres_revenus, receptions_medicaments, demandes_commande et mouvements_dossier_papier", () => {
+test("câblage : les 26 tables sauvegardées incluent compteurs, doublons_ignores, migrations_appliquees, autres_revenus, receptions_medicaments, demandes_commande, mouvements_dossier_papier, lots_fiches et fiches_lot", () => {
   const sauvegardees = [...blocRoute('const TABLES_A_SAUVEGARDER = [', '];').matchAll(/'(\w+)'/g)].map(m => m[1]);
-  assert.strictEqual(sauvegardees.length, 24);
-  for (const t of ['compteurs', 'doublons_ignores', 'migrations_appliquees', 'autres_revenus', 'receptions_medicaments', 'demandes_commande', 'mouvements_dossier_papier']) assert.ok(sauvegardees.includes(t), t);
+  assert.strictEqual(sauvegardees.length, 26);
+  for (const t of ['compteurs', 'doublons_ignores', 'migrations_appliquees', 'autres_revenus', 'receptions_medicaments', 'demandes_commande', 'mouvements_dossier_papier', 'lots_fiches', 'fiches_lot']) assert.ok(sauvegardees.includes(t), t);
 });
 
 test("sauvegarde : une table FACULTATIVE pas encore créée (SQL non appliqué) est ignorée sans faire échouer la vérification ; une table ordinaire absente reste une panne", async () => {
