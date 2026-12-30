@@ -103,7 +103,7 @@ const PERMISSIONS_PAR_DEFAUT = [
   { role: 'auditeur', permissions: ['episode_creer','fiche_patient_voir','fiche_patient_voir_finances','facturation_exporter','rapport_chf_voir','audit_voir','facturation_voir','caisse_voir','caisse_voir_tout','transactions_verifier'] },
   { role: 'lecteur', permissions: ['episode_creer','fiche_patient_voir','facturation_voir'] },
   // 22/10 (Esdras) : l'archive crée des patients, avec ou sans numéro de dossier (elle tape celui que la personne a déjà) ; le site ne donne un numéro qu'à qui n'en a pas.
-  { role: 'archiviste', permissions: ['dossier_creer','dossier_numero_saisir','fiche_patient_voir','facturation_voir'] },
+  { role: 'archiviste', permissions: ['dossier_creer','dossier_numero_saisir','fiche_patient_voir','facturation_voir','fiches_lot_gerer'] },
   // Retour d'Esdras (28/08) : "l'infirmier ne peut voir que Dossier/Épisode et Fiche Patient" —
   // rapport_chf_voir déplacé vers infirmier_chef (nouveau rôle, ci-dessous) ; facturation_voir
   // jamais accordé ici (Calcul Facture/Facturation exclus, c'est justement ce qu'on retire).
@@ -752,6 +752,7 @@ require('./routes/partenaires')(app, contexte);
 require('./routes/stock')(app, contexte);
 require('./routes/dossiersPapier')(app, contexte);
 require('./routes/archivageEntrees')(app, contexte); // 23/12 : Archivage en deux onglets (entrées du jour, recherche par date d'entrée)
+require('./routes/lotsFiches')(app, contexte); // 30/12 : Archivage, onglet « Fiches par lot »
 require('./routes/administration')(app, contexte);
 require('./routes/sauvegarde')(app, contexte);
 

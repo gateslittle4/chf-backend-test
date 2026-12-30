@@ -125,6 +125,12 @@ POST /api/dossiers-papier/entrees
 GET /api/dossiers-papier/entrees
 PATCH /api/dossiers-papier/entrees/:id
 POST /api/dossiers-papier/types-archive
+GET /api/dossiers-papier/lots
+GET /api/dossiers-papier/lots/:id
+POST /api/dossiers-papier/lots
+PATCH /api/dossiers-papier/lots/:id/fiches/:ficheId
+PATCH /api/dossiers-papier/lots/:id/enregistrer
+PATCH /api/dossiers-papier/lots/:id/rouvrir
 POST /api/admin/users
 DELETE /api/admin/users/:uid
 POST /api/admin/generer-lien-reinitialisation
