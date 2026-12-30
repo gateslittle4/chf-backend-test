@@ -10,7 +10,7 @@ const estUnVraiUuid = (x) => typeof x === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-
 const LOT = uuid(1); const A = uuid(11); const B = uuid(12);
 const corpsImport = (extra = {}) => ({ id: LOT, numero: '99100', fiches: [{ id: A, nom: 'Exemple', prenom: 'Ana', sexe: 'F', dateAdmission: '22/?/?', immatriculation: '000100001' }, { id: B, nom: 'Fictif', prenom: 'Bob', sexe: 'M' }], ...extra });
 
-function serveur({ droits = ['dossier_numero_saisir'], absente = false } = {}) {
+function serveur({ droits = ['fiches_lot_gerer'], absente = false } = {}) {
   const tables = { lots_fiches: [], fiches_lot: [] }; const audit = []; let horloge = 0;
   const from = (t) => {
     const filtres = []; let action = 'select'; let corps; let plage;
@@ -90,8 +90,8 @@ test('Hors ligne : « Enregistrer » arrivé avant la dernière coche compte les
   assert.strictEqual((await s.cocher(B, { ...correction, date: t(1) }, { rejeu: true })).code, 409, 'un geste fait APRÈS l\'enregistrement est refusé');
 });
 
-test('Droits : l\'archiviste, ou la direction avec le droit de modifier ; PDG et visiteur : rien, même en lecture', async () => {
-  for (const [droits, code] of [[['dossier_numero_saisir'], 200], [['direction_voir', 'fiche_patient_modifier'], 200], [['direction_voir'], 403], [['caisse_travailler'], 403]]) {
+test('Droits : « fiches_lot_gerer » seulement (archiviste, administrateur) ; pharmacie, direction, PDG et visiteur : rien, même en lecture', async () => {
+  for (const [droits, code] of [[['fiches_lot_gerer'], 200], [['dossier_numero_saisir', 'caisse_travailler'], 403], [['direction_voir', 'fiche_patient_modifier'], 403], [['direction_voir'], 403]]) {
     const s = serveur({ droits }); assert.strictEqual((await s.appeler('GET ')).code, code, droits.join());
     if (code === 403) for (const cle of Object.keys(s.routes)) assert.strictEqual((await s.appeler(cle, { params: { id: LOT, ficheId: A }, body: corpsImport() })).code, 403, cle);
   }
@@ -104,6 +104,11 @@ test('Lecture : la liste sans les fiches, un lot avec ses fiches ; id illisible 
   assert.strictEqual((await s.appeler('GET /:id', { params: { id: 'x' } })).code, 404);
   const vide = serveur({ absente: true }); assert.deepStrictEqual((await vide.appeler('GET ')).corps, { lots: [] });
   const ecrit = await vide.appeler('POST ', { body: corpsImport() }); assert.strictEqual(ecrit.code, 503); assert.match(ecrit.corps.error, /fiches_par_lot\.sql/);
+});
+
+test('Droit par défaut : l\'archiviste seul (l\'administrateur a toujours tout)', () => {
+  const lignes = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8').split('\n').filter(l => /^\s*\{ role: '/.test(l) && l.includes("'fiches_lot_gerer'"));
+  assert.strictEqual(lignes.length, 1); assert.match(lignes[0], /role: 'archiviste'/);
 });
 
 test('SQL : seulement deux nouvelles tables, vides, fermées au public ; dépôt public = aucune donnée de patient', () => {

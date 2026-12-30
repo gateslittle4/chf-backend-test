@@ -1,5 +1,5 @@
 -- 30/12 (Esdras) : onglet « Fiches par lot » de l'Archivage — vérifier les patients d'un lot, puis enregistrer le lot (« il passe dans la liste des lots déjà vérifiés »), et pouvoir le rouvrir.
--- ÉTAT : PRÉPARÉ, PAS ENCORE APPLIQUÉ (décision d'Esdras). Additif : DEUX nouvelles tables VIDES, aucune donnée ajoutée, rien d'existant n'est modifié ni supprimé.
+-- ÉTAT : PRÉPARÉ, PAS ENCORE APPLIQUÉ (décision d'Esdras). Additif : DEUX nouvelles tables VIDES, aucun patient ajouté, rien supprimé. Seul ajout à l'existant : la case « Fiches par lot » cochée pour l'archiviste (à la fin).
 -- L'accès passe par le serveur (RLS activée, aucune politique, droits retirés au public) : même schéma que mouvements_dossier_papier.
 CREATE TABLE IF NOT EXISTS public.lots_fiches (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -46,3 +46,11 @@ DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN REVOKE ALL ON public.lots_fiches, public.fiches_lot FROM anon; END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN REVOKE ALL ON public.lots_fiches, public.fiches_lot FROM authenticated; END IF;
 END $$;
+
+-- Droit « fiches_lot_gerer » : la table des permissions enregistrée fait foi, l'archiviste ne l'aurait donc pas sans cette ligne (l'administrateur a toujours tout).
+-- Rejouable : ajouté une seule fois. Aucun autre rôle ne change ; la case reste modifiable dans « Rôles & permissions ».
+UPDATE public.catalog SET items = (
+  SELECT jsonb_agg(CASE WHEN r->>'role' = 'archiviste' AND NOT COALESCE(r->'permissions', '[]'::jsonb) ? 'fiches_lot_gerer'
+    THEN jsonb_set(r, '{permissions}', COALESCE(r->'permissions', '[]'::jsonb) || '["fiches_lot_gerer"]'::jsonb) ELSE r END ORDER BY n)
+  FROM jsonb_array_elements(items) WITH ORDINALITY AS t(r, n)
+) WHERE type = 'permissions' AND jsonb_typeof(items) = 'array' AND jsonb_array_length(items) > 0;

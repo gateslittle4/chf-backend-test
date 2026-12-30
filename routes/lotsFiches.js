@@ -5,19 +5,19 @@
 //  - PATCH /api/dossiers-papier/lots/:id/fiches/:ficheId      : { champs, verifiee, date } — corriger et / ou cocher « vérifié » (chaque correction s'ajoute à l'historique de la fiche).
 //  - PATCH /api/dossiers-papier/lots/:id/enregistrer          : { fiches: [ids vérifiées sur l'appareil], date } — seulement si TOUTES les fiches sont vérifiées.
 //  - PATCH /api/dossiers-papier/lots/:id/rouvrir              : { date } — le lot revient dans « À vérifier », ses fiches restent cochées ; qui et quand sont gardés.
-// Droits : ceux qui ÉCRIVENT dans l'archivage (l'archiviste, la direction, l'administrateur), pour la lecture aussi : ces fiches portent téléphones et dates de naissance.
+// Droit « fiches_lot_gerer », pour la lecture aussi (téléphones, dates de naissance) : l'archiviste et l'administrateur. Pas dossier_numero_saisir : la pharmacie l'a aussi en production.
 // Gestes faits hors ligne : rejoués avec leur heure réelle (X-CHF-Rejeu). Si un geste arrive en retard, après « Enregistrer le lot » de la MÊME personne, il fait encore partie de ce lot : accepté.
 // Ces fiches ne sont jamais des entrées de l'archive. L'onglet est livré vide : un lot n'entre que par le bouton « Importer un lot », choisi par la personne.
 const { validerGeste, validerImport, differences, ligneLot, ligneFiche } = require('../utils/lotsFiches');
 const { estRejeu, heureDuPaiement } = require('../utils/heureServeur');
 
-const MESSAGE_DROIT = "Les fiches par lot sont réservées à l'archiviste et à la direction.";
+const MESSAGE_DROIT = "Permission 'fiches_lot_gerer' requise pour les fiches par lot.";
 const MESSAGE_SQL = "Les fiches par lot ne sont pas encore activées : colle fiches_par_lot.sql dans le SQL Editor de Supabase.";
 const PAGE = 1000;
 const tableAbsente = (e) => !!e && (e.code === '42P01' || e.code === 'PGRST205' || (/lots_fiches|fiches_lot/.test(String(e.message)) && /does not exist|schema cache/.test(String(e.message))));
 
 module.exports = function monterLotsFiches(app, { aPermission, enregistrerAuditServeur, estUnVraiUuid, supabase }) {
-  const autorise = async (uid) => (await aPermission(uid, 'dossier_numero_saisir')) || ((await aPermission(uid, 'direction_voir')) && (await aPermission(uid, 'fiche_patient_modifier')));
+  const autorise = (uid) => aPermission(uid, 'fiches_lot_gerer');
   const route = (f) => async (req, res) => {
     try {
       if (!(await autorise(req.user.id))) return res.status(403).json({ error: MESSAGE_DROIT });
